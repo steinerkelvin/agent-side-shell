@@ -105,7 +105,7 @@ side config unset KEY
               comma separated (`side config set preferred_place tab,right`). Only
               that setting's lines change: comments and the rest of the file stay.
 
---push       With side, side new or side N: type the shell's notes into the agent's
+--push        With side, side new or side N: type the shell's notes into the agent's
               terminal as they happen, also where that cannot tell a draft from an
               empty box (tmux, kitty): a failure, the shell closing, `tell`. Kept for
               as long as this shell lives. It changes nothing under Herdr, which
