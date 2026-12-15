@@ -640,6 +640,7 @@ class OpenAndForkTests(unittest.TestCase):
             (["2", "--push"], 2, dict(new=False, place="right", push=True)),
             (["2"], 2, dict(new=False, place="right", push=False)),
         ):
+            expected["window"] = None
             with self.subTest(args):
                 with (
                     mock.patch("sys.argv", ["side", *args]),

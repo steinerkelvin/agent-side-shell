@@ -10,6 +10,9 @@ core with someone's work in them, so:
   inside the temporary folder;
 - kitty runs under `xvfb-run` with WAYLAND_DISPLAY removed, so no window reaches a
   real screen;
+- a terminal that `side` starts itself gets a private X display (Xvfb, through
+  `xvfb-run`) with WAYLAND_DISPLAY and the session bus removed, and a mark naming the
+  helper's temporary folder, by which the helper finds and ends it afterwards;
 - every environment they hand out sets SIDE_KITTY_SOCKETS inside the temporary folder,
   so a `side` started with it never looks for kitty sockets where a real kitty keeps
   its own.
@@ -67,6 +70,11 @@ KITTY_VARS = (
 )
 # Where `side` looks for kitty sockets when nothing names one.
 SOCKETS_VAR = "SIDE_KITTY_SOCKETS"
+# Set, to the helper's own temporary folder, in every program started on a private
+# display: the helper ends each process that carries it, and no other.
+DISPLAY_MARK = "SIDE_ITEST_DISPLAY"
+# What a GTK program (Ghostty) would reach the person's desktop session through.
+SESSION_VARS = ("DBUS_SESSION_BUS_ADDRESS",)
 # A Unix socket path is at most 107 bytes; the core's own sockets go below this.
 MAX_RUNTIME_DIR = 48
 
@@ -349,6 +357,134 @@ def headless_kitty(
         try:
             # Only ever the process group this helper started.
             assert inside(kitty.socket, root), kitty.socket
+            if process.poll() is None:
+                os.killpg(process.pid, signal.SIGTERM)
+                try:
+                    process.wait(10)
+                except subprocess.TimeoutExpired:
+                    os.killpg(process.pid, signal.SIGKILL)
+                    process.wait(10)
+        finally:
+            shutil.rmtree(root, ignore_errors=True)
+
+
+# A display for a terminal that `side` starts
+
+
+def marked_processes(mark: str) -> list[int]:
+    """The processes whose environment has DISPLAY_MARK set to `mark`, this one aside.
+
+    Only this user's processes can be read, and the mark is a temporary folder that
+    one helper made: nothing else carries it.
+    """
+    wanted = f"{DISPLAY_MARK}={mark}".encode()
+    found = []
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdigit() or int(entry.name) == os.getpid():
+            continue
+        try:
+            environ = (entry / "environ").read_bytes()
+        except OSError:
+            continue
+        if wanted in environ.split(b"\0"):
+            found.append(int(entry.name))
+    return found
+
+
+def end_processes(pids: list[int], timeout: float = 10.0) -> None:
+    """SIGTERM, then SIGKILL for any still there once `timeout` has passed."""
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        for pid in pids:
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.kill(pid, sig)
+        wait_for(lambda: not any(alive(pid) for pid in pids), timeout)
+        pids = [pid for pid in pids if alive(pid)]
+        if not pids:
+            return
+
+
+def alive(pid: int) -> bool:
+    """Running, not a zombie left for its parent to collect."""
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text()
+    except OSError:
+        return False
+    return stat.rpartition(")")[2].split()[0] != "Z"
+
+
+@dataclass
+class PrivateDisplay:
+    root: Path
+    # The environment to start programs with: this display's, and the mark.
+    env: dict[str, str]
+    process: subprocess.Popen[bytes]
+
+    def processes(self) -> list[int]:
+        """The live processes started with this display's environment."""
+        return [pid for pid in marked_processes(str(self.root)) if alive(pid)]
+
+
+@contextlib.contextmanager
+def private_display(
+    env: Mapping[str, str] | None = None, timeout: float = 30.0
+) -> Iterator[PrivateDisplay]:
+    """An X display of its own (Xvfb through `xvfb-run`), for terminals `side` starts.
+
+    `env` is the environment to start from (an isolated core's, say). The one handed
+    out names this display only: DISPLAY and XAUTHORITY are its own, WAYLAND_DISPLAY,
+    the session bus and every kitty variable are removed, and DISPLAY_MARK names the
+    temporary folder. On the way out every process carrying that mark is ended, then
+    the display.
+    """
+    if not shutil.which("xvfb-run"):
+        raise RuntimeError("xvfb-run is not installed")
+    root = Path(short_tempdir("side-display-"))
+    named = root / "display"
+    base = without(
+        env if env is not None else os.environ,
+        (*DISPLAY_VARS, "XAUTHORITY", *SESSION_VARS, *KITTY_VARS, DISPLAY_MARK),
+    )
+    # Writes the display's name and its key file, then holds the display open.
+    hold = (
+        'printf "%s\\n%s\\n" "$DISPLAY" "$XAUTHORITY" > "$1.tmp"'
+        ' && mv "$1.tmp" "$1" && exec sleep infinity'
+    )
+    process = subprocess.Popen(
+        ["xvfb-run", "-a", "-s", "-screen 0 1600x900x24"]
+        + ["sh", "-c", hold, "sh", str(named)],
+        env=base,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    display = PrivateDisplay(root=root, env={}, process=process)
+    try:
+        ready = wait_for(
+            lambda: process.poll() is not None or named.exists(),
+            timeout=timeout,
+            interval=0.1,
+        )
+        if not ready or process.poll() is not None:
+            raise RuntimeError("Xvfb did not start")
+        name, auth = named.read_text().splitlines()[:2]
+        assert name.startswith(":") and name != os.environ.get("DISPLAY"), name
+        display.env = {
+            **base,
+            "DISPLAY": name,
+            "XAUTHORITY": auth,
+            DISPLAY_MARK: str(root),
+            # Software drawing: Xvfb has no graphics card.
+            "LIBGL_ALWAYS_SOFTWARE": "1",
+            "GDK_BACKEND": "x11",
+            "KITTY_DISABLE_WAYLAND": "1",
+        }
+        yield display
+    finally:
+        try:
+            # Only processes that carry this helper's own mark, then its own group.
+            assert root.name.startswith("side-display-"), root
+            end_processes(marked_processes(str(root)))
             if process.poll() is None:
                 os.killpg(process.pid, signal.SIGTERM)
                 try:

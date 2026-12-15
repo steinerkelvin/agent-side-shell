@@ -15,6 +15,7 @@ from side_shell.backends import SideError
 from side_shell.backends.herdr import HerdrHost
 from side_shell.backends.kitty import KittyHost, KittyViewer, own_address
 from side_shell.backends.tmux import TmuxHost
+from tests.unit import NO_CONFIG
 
 SOCKET = "unix:/run/kitty-41"
 ENV = {"KITTY_LISTEN_ON": SOCKET, "KITTY_WINDOW_ID": "1", "KITTY_PID": "41"}
@@ -406,7 +407,12 @@ class OpenTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        environ = {**ENV, "XDG_RUNTIME_DIR": tmp.name, "TERM": "xterm-kitty"}
+        environ = {
+            **ENV,
+            **NO_CONFIG,
+            "XDG_RUNTIME_DIR": tmp.name,
+            "TERM": "xterm-kitty",
+        }
         patcher = mock.patch.dict(os.environ, environ, clear=True)
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -446,7 +452,8 @@ class OpenTests(unittest.TestCase):
 
 
 class WindowPlaceTests(unittest.TestCase):
-    """--window is kitty's; elsewhere it is refused before anything starts."""
+    """--window is kitty's (and a plain terminal window's, see test_side_terminal);
+    elsewhere it is refused before anything starts."""
 
     def test_herdr_and_tmux_refuse_it_in_one_line(self):
         for environ in (
@@ -463,7 +470,9 @@ class WindowPlaceTests(unittest.TestCase):
                 with (
                     tempfile.TemporaryDirectory() as tmp,
                     mock.patch.dict(
-                        os.environ, {**environ, "XDG_RUNTIME_DIR": tmp}, clear=True
+                        os.environ,
+                        {**environ, **NO_CONFIG, "XDG_RUNTIME_DIR": tmp},
+                        clear=True,
                     ),
                     mock.patch.object(cli, "run", answer),
                     mock.patch.object(cli.sys, "argv", ["side", "--window"]),
@@ -472,7 +481,10 @@ class WindowPlaceTests(unittest.TestCase):
                     self.assertEqual(cli.main(), 1)
                 message = err.getvalue()
                 self.assertEqual(message.count("\n"), 1, message)
-                self.assertRegex(message, r"^side: --window is kitty only.*--tab")
+                self.assertRegex(
+                    message,
+                    r"^side: --window needs kitty or a plain terminal window.*--tab",
+                )
                 started = [c for c in calls if c[:2] in (("hc", "run"),)]
                 self.assertEqual(started, [])
                 self.assertFalse(
@@ -487,9 +499,9 @@ class WindowPlaceTests(unittest.TestCase):
             ),
             mock.patch.object(cli, "current_host", lambda: TmuxHost(done)),
             mock.patch.object(cli, "live_address", lambda name: None),
-            mock.patch.dict(os.environ, {"TMUX_PANE": "%1"}, clear=True),
+            mock.patch.dict(os.environ, {"TMUX_PANE": "%1", **NO_CONFIG}, clear=True),
         ):
-            with self.assertRaisesRegex(SideError, "--window is kitty only"):
+            with self.assertRaisesRegex(SideError, "--window needs kitty or a plain"):
                 cli.fork(None, [], "window")
 
     def test_tab_and_window_together_is_an_error(self):

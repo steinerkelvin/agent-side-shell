@@ -1,6 +1,7 @@
 """`cfork` is short for `side fork --tab`: a copy of the agent's Claude session in a new tab.
 
-`cfork --window` is `side fork --window`, a new kitty OS window instead.
+`cfork --window` is `side fork --window`, a new OS window instead. `--no-window` is
+passed on as it is.
 """
 
 import sys

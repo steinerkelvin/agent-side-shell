@@ -1,9 +1,16 @@
 """The helpers in support.py start what they say and stop only that."""
 
 import shutil
+import subprocess
 import unittest
 
-from tests.integration.support import headless_kitty, private_tmux, wait_for
+from tests.integration.support import (
+    alive,
+    headless_kitty,
+    private_display,
+    private_tmux,
+    wait_for,
+)
 
 
 @unittest.skipUnless(shutil.which("tmux"), "tmux is not installed")
@@ -43,6 +50,27 @@ class HeadlessKittyTests(unittest.TestCase):
             self.assertTrue(text)
             process = kitty.process
         self.assertIsNotNone(process.poll())
+
+
+@unittest.skipUnless(shutil.which("xvfb-run"), "xvfb-run is not installed")
+class PrivateDisplayTests(unittest.TestCase):
+    def test_a_program_started_on_it_is_ended_with_it(self):
+        with private_display() as display:
+            env = display.env
+            self.assertRegex(env["DISPLAY"], r"^:\d+$")
+            self.assertNotIn("WAYLAND_DISPLAY", env)
+            self.assertNotIn("DBUS_SESSION_BUS_ADDRESS", env)
+            # Started detached, as `side` starts a terminal: it outlives its parent.
+            subprocess.run(
+                ["sh", "-c", "setsid sleep 300 </dev/null >/dev/null 2>&1 &"],
+                env=env,
+                check=True,
+            )
+            started = wait_for(display.processes)
+            self.assertEqual(len(started), 1, started)
+            xvfb = display.process
+        self.assertFalse(alive(started[0]))
+        self.assertIsNotNone(xvfb.poll())
 
 
 if __name__ == "__main__":

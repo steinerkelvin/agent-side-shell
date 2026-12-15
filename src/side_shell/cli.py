@@ -16,7 +16,7 @@ import tempfile
 import threading
 import time
 
-from side_shell import backends, mods, recorder
+from side_shell import backends, config, mods, recorder
 from side_shell.backends import Host, Place, SideError, Terminal, Viewer
 from side_shell.history import Located, PartialHistory, locate, split_history
 from side_shell.render import render
@@ -60,8 +60,24 @@ side fork [--notify] [PROMPT] [-- CLAUDE-ARGS]
 --tab         With side, side new, side N or side fork: open it as a new tab (a new
               window in tmux), not a pane to the right. A shell that already has a
               pane is only focused.
---window      As --tab, but in a new kitty OS window. kitty only: elsewhere it is
-              refused before anything starts. Not together with --tab.
+--window      As --tab, but in a new OS window: a kitty one, or under a Herdr core
+              with no Herdr app window, a plain terminal window, where every place
+              is a new OS window. Elsewhere it is refused before anything starts. Not
+              together with --tab or --no-window.
+--no-window   With the plain terminal window: open none for this call, only print
+              the command that attaches the shell (as `open_window = false` in the
+              config file does always). Where the shell goes in a pane or tab of a
+              window already open (Herdr app, tmux, kitty) it is refused before
+              anything starts.
+
+A Herdr core with no Herdr app window, no kitty to show it in, and a display: a new
+side shell (or fork) opens in a new window of a plain terminal, which runs `hc attach`.
+The terminal is SIDE_TERMINAL, else `terminal` in the config file, else TERMINAL, else
+the first of kitty, ghostty, i3-sensible-terminal on PATH. `-e` and the attach command
+are added to it, unless it contains {}, which the attach command replaces. Such a
+window cannot be found again: for a shell already open only the attach command is
+printed, even with --window. The config file is ${XDG_CONFIG_HOME:-~/.config}/side/config.toml, with
+`terminal = "..."` and `open_window = true|false`; variables win over it.
 --push        With side, side new or side N: type the shell's notes into the agent's
               terminal as they happen, also where that cannot tell a draft from an
               empty box (tmux, kitty): a failure, the shell closing, `tell`. Kept for
@@ -516,8 +532,27 @@ def check_place(viewer: Viewer, place: Place) -> None:
     """Refuse a place the Viewer cannot open, before anything is started."""
     if place not in getattr(viewer, "places", backends.PLACES):
         raise SideError(
-            f"--{place} is kitty only ({viewer.name} shows this terminal);"
-            " use --tab for a new tab"
+            f"--{place} needs kitty or a plain terminal window to open an OS window"
+            f" ({viewer.name} shows this terminal); use --tab for a new tab"
+        )
+
+
+def check_window(viewer: Viewer, window: bool | None) -> None:
+    """Hand --window or --no-window to a Viewer that opens windows of its own.
+
+    Elsewhere --no-window is refused before anything is started where the view would
+    go in a pane or tab of a window already open: there is no new window to leave out.
+    Where there is no window at all, nothing would be opened anyway, and it stands.
+    """
+    if window is None:
+        return
+    if want := getattr(viewer, "want_window", None):
+        want(window)
+        return
+    if window is False and not backends.no_window(viewer):
+        raise SideError(
+            f"--no-window: {viewer.name} shows the shell in a pane or tab of a window"
+            " already open, so there is no new window to leave out"
         )
 
 
@@ -577,15 +612,24 @@ def start_shell(
     )
 
 
-def attach(address: str, place: Place = "right", viewer: Viewer | None = None) -> None:
+def attach(
+    address: str,
+    place: Place = "right",
+    viewer: Viewer | None = None,
+    started: bool = False,
+) -> None:
     """Show the terminal in a pane, whether it is new or a live one that never got one.
 
     A new pane goes to the right of the focused one, or with place "tab" in a new tab,
-    or with "window" in a new window (kitty).
+    or with "window" in a new window (kitty). `started`: this run has just started the
+    terminal, which a Viewer that cannot find its views again needs to know.
     """
     viewer = viewer or current_viewer(current_host())
     if viewer.no_window():
         print(viewer.no_window_note(address))
+        return
+    if not getattr(viewer, "finds_views", True):
+        print(open_window(viewer, address, place, started))
         return
     kept = False
     for _ in range(ATTACH_ATTEMPTS):
@@ -600,16 +644,40 @@ def attach(address: str, place: Place = "right", viewer: Viewer | None = None) -
     raise SideError(f"{address} is running but got no pane; run side again to retry")
 
 
+def open_window(viewer: Viewer, address: str, place: Place, started: bool) -> str:
+    """Open a window that cannot be found again (a plain terminal's); the line to print.
+
+    Only for a terminal this run started: for one already running, `side` cannot tell
+    whether a window shows it, and a second one is not opened. A window that fails to
+    open leaves the terminal running. The command to attach it is in the line always.
+    """
+    line = viewer.attach_line(address)  # type: ignore[attr-defined]
+    if not started:
+        return f"Already running, in a window side cannot find, if any; {line}"
+    try:
+        viewer.show(address, place)
+    except SideError as error:
+        return f"No window opened: {error}; {line}"
+    return f"Opened a new terminal window for it; {line}"
+
+
 def open_shell(
     choice: int | None = None,
     new: bool = False,
     place: Place = "right",
     push: bool = False,
+    window: bool | None = None,
 ) -> None:
-    """Open or focus shell `choice`; with neither, the first live shell, else shell 1."""
+    """Open or focus shell `choice`; with neither, the first live shell, else shell 1.
+
+    `window`: --window (True) or --no-window (False) for this call; None for neither.
+    """
+    # A config file that is wrong stops `side` before anything starts.
+    config.load()
     # Picked once: choosing may ask several programs what they show.
     viewer = current_viewer(current_host())
     check_place(viewer, place)
+    check_window(viewer, window)
     terminal = owner()
     known = slots(terminal)
     address = None
@@ -632,8 +700,9 @@ def open_shell(
         print(
             f"side: --push applies when a shell is opened; side shell {slot} is open."
         )
+    started = address is None
     address = address or start_shell(terminal, slot, place, push, viewer)
-    attach(address, place, viewer)
+    attach(address, place, viewer, started=started)
     print(f"side shell {slot}: {address}")
 
 
@@ -750,9 +819,14 @@ def fork_argv(session: dict, prompt: str | None, extra: list[str]) -> list[str]:
 
 
 def fork(
-    prompt: str | None, extra: list[str], place: Place = "right", notify: bool = False
+    prompt: str | None,
+    extra: list[str],
+    place: Place = "right",
+    notify: bool = False,
+    window: bool | None = None,
 ) -> int:
     """Open a Claude session that starts as a copy of the agent terminal's own."""
+    config.load()
     terminal = owner()
     session = read_session(terminal)
     slot = next(
@@ -769,6 +843,7 @@ def fork(
     # after, when nothing shows it.
     viewer = current_viewer(host)
     check_place(viewer, place)
+    check_window(viewer, window)
     # A peer, not a worker: it outlives the agent, and unless asked the Host types no
     # notes about it into the agent's terminal.
     address = host.start(
@@ -779,7 +854,7 @@ def fork(
         notify=notify,
         place=place,
     )
-    attach(address, place, viewer)
+    attach(address, place, viewer, started=True)
     print(f"fork {slot}: {address}")
     return 0
 
@@ -1702,6 +1777,7 @@ def run_tool(args: list[str]) -> int:
     where = forked.add_mutually_exclusive_group()
     where.add_argument("--tab", action="store_true")
     where.add_argument("--window", action="store_true")
+    forked.add_argument("--no-window", action="store_true")
     forked.add_argument("--notify", action="store_true")
     forked.add_argument("prompt", nargs="?")
     try:
@@ -1721,12 +1797,19 @@ def run_tool(args: list[str]) -> int:
         if opts.command == "note":
             return note(opts.shell, opts.failed)
         if opts.command == "fork":
+            if opts.window and opts.no_window:
+                print(f"side: {BOTH_WINDOW_FLAGS}", file=sys.stderr)
+                return 2
             place = "tab" if opts.tab else "window" if opts.window else "right"
-            return fork(opts.prompt, claude_args, place, opts.notify)
+            window = True if opts.window else False if opts.no_window else None
+            return fork(opts.prompt, claude_args, place, opts.notify, window)
         return send(opts.shell, opts.text)
     except SideError as error:
         print(f"side: {error}", file=sys.stderr)
         return 1
+
+
+BOTH_WINDOW_FLAGS = "--window and --no-window cannot be used together"
 
 
 def parse_slot(text: str) -> int:
@@ -1770,8 +1853,12 @@ def main() -> int:
     if len(places) > 1:
         print("side: --tab and --window cannot be used together", file=sys.stderr)
         return 2
+    if "--window" in args and "--no-window" in args:
+        print(f"side: {BOTH_WINDOW_FLAGS}", file=sys.stderr)
+        return 2
     place: Place = "tab" if places == ["--tab"] else "window" if places else "right"
-    args = [arg for arg in args if arg not in ("--tab", "--window")]
+    window = True if "--window" in args else False if "--no-window" in args else None
+    args = [arg for arg in args if arg not in ("--tab", "--window", "--no-window")]
     push = "--push" in args
     args = [arg for arg in args if arg != "--push"]
     choice = None
@@ -1785,7 +1872,7 @@ def main() -> int:
         )
         return 0 if args[0] in ("-h", "--help") else 2
     try:
-        open_shell(choice, new=args == ["new"], place=place, push=push)
+        open_shell(choice, new=args == ["new"], place=place, push=push, window=window)
     except (SideError, KeyError, OSError) as error:
         print(f"side: {error}", file=sys.stderr)
         return 1

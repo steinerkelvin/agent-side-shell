@@ -3,8 +3,8 @@
 A Host runs terminals: it starts a named one, looks one up, reads its screen and types
 into it. A Viewer shows a Host's terminals to a person: in a pane to the right or in a
 tab. Herdr is both (`hc` is its Host, `herdr-app` its Viewer), and so are tmux and
-kitty. A Viewer may also sit on another system's Host, as kitty does on Herdr: it is
-handed the Host it works with.
+kitty. A Viewer may also sit on another system's Host, as kitty does on Herdr, and as
+a plain terminal window does: it is handed the Host it works with.
 
 Adding a backend is one module beside `herdr.py` and one line in BACKENDS.
 """
@@ -23,7 +23,8 @@ class SideError(Exception):
 
 Runner = Callable[..., subprocess.CompletedProcess[str]]
 # Where a new view of a terminal goes: beside the focused one, in a tab of its own, or
-# in a window of its own (kitty only).
+# in an OS window of its own (kitty, and a plain terminal window, where it is the only
+# place).
 Place = Literal["right", "tab", "window"]
 # What every Viewer can do; one that can do more names its own.
 PLACES: tuple[Place, ...] = ("right", "tab")
@@ -157,6 +158,14 @@ class Host(Protocol):
 
 
 class Viewer(Protocol):
+    """Shows a Host's terminals.
+
+    A Viewer that cannot be asked what its windows show (a plain terminal window) also
+    has `finds_views = False`, `attach_line(address)` and `want_window(bool)`: `side`
+    then opens a view only for a terminal it has just started, and prints the command
+    to attach it every time.
+    """
+
     name: str
     # Where `show` can put a new view.
     places: tuple[Place, ...]
@@ -212,6 +221,9 @@ class Backend:
     # environment, it returns that Viewer and whether its view has the focus, or None.
     shows_hosts: tuple[str, ...] = ()
     showing: str | None = None
+    # Hosts this Viewer opens a new terminal window for, as the last choice: when the
+    # Host's own Viewer has no window, no Viewer above applies, and a display exists.
+    windows_for: tuple[str, ...] = ()
 
 
 # Detection tries them in this order.
@@ -234,6 +246,11 @@ BACKENDS: dict[str, Backend] = {
         detect_viewer=("KITTY_LISTEN_ON", "SIDE_KITTY_SOCKET"),
         shows_hosts=("herdr",),
         showing=f"{__name__}.kitty:showing",
+    ),
+    # A plain terminal emulator's new OS window, running the Host's attach command.
+    "terminal": Backend(
+        viewer=f"{__name__}.terminal:TerminalViewer",
+        windows_for=("herdr",),
     ),
 }
 # With nothing detected: the Host then says what it needs, as `side` always has.
@@ -297,6 +314,11 @@ def select_host(runner: Runner = run, environ: Mapping[str, str] = os.environ) -
     return factory(runner)  # type: ignore[return-value]
 
 
+def has_display(environ: Mapping[str, str]) -> bool:
+    """A display to open a window on; none in an ssh or mosh session without one."""
+    return any(environ.get(name) for name in ("DISPLAY", "WAYLAND_DISPLAY"))
+
+
 def no_window(viewer: Viewer) -> bool:
     try:
         return viewer.no_window()
@@ -357,7 +379,9 @@ def select_viewer(
     not, or shows it in the focused window (see shown_elsewhere). Failing that, the
     Host's own backend's viewer; unless it has no window, and a Viewer-only backend's
     variables are set (KITTY_LISTEN_ON): that one, when it can work with the Host.
-    Where they are not set, nothing is asked of the Host's Viewer.
+    Last, with still no window and a display (DISPLAY or WAYLAND_DISPLAY), a Viewer
+    that opens new terminal windows for this Host. Where none of these applies,
+    nothing is asked of the Host's Viewer.
     """
     if explicit := environ.get("SIDE_VIEWER"):
         factory = load(pick("viewer", explicit))
@@ -372,6 +396,12 @@ def select_viewer(
         and name != host.name
         and any(environ.get(var) for var in backend.detect_viewer)
     ]
+    if has_display(environ):
+        offered += [
+            name
+            for name, backend in BACKENDS.items()
+            if backend.viewer and host.name in backend.windows_for
+        ]
     if offered and no_window(own):
         for name in offered:
             try:
