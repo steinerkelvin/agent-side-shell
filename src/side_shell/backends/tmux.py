@@ -24,6 +24,7 @@ import re
 import shlex
 
 from side_shell.backends import (
+    PLACES,
     Capabilities,
     Host,
     Place,
@@ -238,6 +239,7 @@ class TmuxHost:
 
 class TmuxViewer:
     name = "tmux"
+    places = PLACES
 
     def __init__(self, host: Host, run: Runner):
         # The pane is the host's own: no other Host's terminals are in tmux.

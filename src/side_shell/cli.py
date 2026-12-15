@@ -24,16 +24,17 @@ from side_shell.render import render
 HELP = """Usage: side [new | N | fork | ls | screen | output | send | tell | note | digest | wait | mods]
 
 Without arguments, open a watched zsh in a pane to the right of this Herdr app (or
-tmux) terminal, or focus the first one already open. Failed commands reach the agent in
-this terminal as messages from the side shell. Closing a side shell tells the agent
-only when commands it has not heard of are pending; otherwise it closes quietly. A
-command starting with a space is not reported.
+tmux, or kitty) terminal, or focus the first one already open. Failed commands reach
+the agent in this terminal as messages from the side shell. Closing a side shell tells
+the agent only when commands it has not heard of are pending; otherwise it closes
+quietly. A command starting with a space is not reported.
 
 Under Herdr, a message waits while the agent's input box holds an unfinished draft. tmux
-cannot see a draft, and a message typed into it would be appended and sent with it, so
-there nothing is ever typed into the agent's terminal: every note, a failure and
-`tell` included, waits for `side digest` at the agent's next prompt. To have them typed
-anyway, open the shell with --push, or set SIDE_PUSH=1 to want that always.
+and kitty cannot see a draft, and a message typed into it would be appended and sent
+with it, so there nothing is ever typed into the agent's terminal: every note, a
+failure and `tell` included, waits for `side digest` at the agent's next prompt. To
+have them typed anyway, open the shell with --push, or set SIDE_PUSH=1 to want that
+always.
 
 Nothing is typed into the agent's terminal while the program in front there is known
 not to be Claude, such as a shell prompt after the agent quit. The note then waits for
@@ -53,20 +54,24 @@ side fork [--notify] [PROMPT] [-- CLAUDE-ARGS]
               step. The fork is a terminal of its own, with its own side shells.
               With --notify, Herdr tells the agent when the fork cannot go on by
               itself: blocked, failed or exited. Without it the agent hears nothing.
-              tmux has no such notice: --notify there prints a line saying so.
-              `cfork` is short for `side fork --tab`.
+              tmux and kitty have no such notice: --notify there prints a line
+              saying so. `cfork` is short for `side fork --tab`, and
+              `cfork --window` for `side fork --window`.
 --tab         With side, side new, side N or side fork: open it as a new tab (a new
               window in tmux), not a pane to the right. A shell that already has a
               pane is only focused.
+--window      As --tab, but in a new kitty OS window. kitty only: elsewhere it is
+              refused before anything starts. Not together with --tab.
 --push        With side, side new or side N: type the shell's notes into the agent's
               terminal as they happen, also where that cannot tell a draft from an
-              empty box (tmux): a failure, the shell closing, `tell`. Kept for as long
-              as this shell lives. It changes nothing under Herdr, which holds them.
+              empty box (tmux, kitty): a failure, the shell closing, `tell`. Kept for
+              as long as this shell lives. It changes nothing under Herdr, which
+              holds them.
 
 side digest   UserPromptSubmit hook: print the quiet commands run since the last prompt,
-              and the command still running, if any. Where nothing is typed (tmux
-              without --push) it also hands over the failures and `tell` messages that
-              were kept. It also keeps which Claude session the terminal runs, for
+              and the command still running, if any. Where nothing is typed (tmux or
+              kitty without --push) it also hands over the failures and `tell`
+              messages that were kept. It also keeps which Claude session the terminal runs, for
               `side fork`. When the session is a different one from the last, it
               starts with a line saying that what follows was recorded before.
 side wait     Block until the command now running in the side shell ends, then print
@@ -101,15 +106,16 @@ side tell [--shell N] [--note TEXT | --only-note TEXT]
               it, empty or with :cq to send nothing. While the agent's input box holds an
               unfinished draft, hc holds the message back: tell then says so and
               returns, and the message goes once the draft is sent or cleared. Where
-              nothing is typed (tmux without --push), tell says the message waits and
-              `side digest` hands it over at the agent's next prompt.
+              nothing is typed (tmux or kitty without --push), tell says the message
+              waits and `side digest` hands it over at the agent's next prompt.
               `tell -h` (--help) prints this help and sends nothing.
 
 side note --shell N (--failed LINE | --closed)
               The hook's messages to the agent: a failed command, and the shell closing
               with quiet commands the agent has not heard of yet (nothing otherwise).
-              Where nothing is typed (tmux without --push), a failed command is left
-              for `side digest` with the quiet ones, and the closing note is not sent.
+              Where nothing is typed (tmux or kitty without --push), a failed command
+              is left for `side digest` with the quiet ones, and the closing note is
+              not sent.
 
 side mods install
               Copy the Herdr app mods `side` (open a side shell from a key or the
@@ -506,8 +512,21 @@ def output_gone(path: Path) -> bool:
         return False
 
 
+def check_place(viewer: Viewer, place: Place) -> None:
+    """Refuse a place the Viewer cannot open, before anything is started."""
+    if place not in getattr(viewer, "places", backends.PLACES):
+        raise SideError(
+            f"--{place} is kitty only ({viewer.name} shows this terminal);"
+            " use --tab for a new tab"
+        )
+
+
 def start_shell(
-    terminal: str, slot: int, place: Place = "right", push: bool = False
+    terminal: str,
+    slot: int,
+    place: Place = "right",
+    push: bool = False,
+    viewer: Viewer | None = None,
 ) -> str:
     spool = spool_dir(terminal, slot)
     private_dir(spool)
@@ -524,7 +543,7 @@ def start_shell(
     shutil.rmtree(recorder.out_dir(spool), ignore_errors=True)
     mark_started(spool)
     host = current_host()
-    viewer = current_viewer(host)
+    viewer = viewer or current_viewer(host)
     # The side shell's own `side`, and its hook, use the same Host and Viewer; what the
     # Viewer needs to be found from there comes first, so it cannot override these.
     env = {
@@ -558,12 +577,13 @@ def start_shell(
     )
 
 
-def attach(address: str, place: Place = "right") -> None:
+def attach(address: str, place: Place = "right", viewer: Viewer | None = None) -> None:
     """Show the terminal in a pane, whether it is new or a live one that never got one.
 
-    A new pane goes to the right of the focused one, or with place "tab" in a new tab.
+    A new pane goes to the right of the focused one, or with place "tab" in a new tab,
+    or with "window" in a new window (kitty).
     """
-    viewer = current_viewer(current_host())
+    viewer = viewer or current_viewer(current_host())
     if viewer.no_window():
         print(viewer.no_window_note(address))
         return
@@ -587,6 +607,9 @@ def open_shell(
     push: bool = False,
 ) -> None:
     """Open or focus shell `choice`; with neither, the first live shell, else shell 1."""
+    # Picked once: choosing may ask several programs what they show.
+    viewer = current_viewer(current_host())
+    check_place(viewer, place)
     terminal = owner()
     known = slots(terminal)
     address = None
@@ -609,8 +632,8 @@ def open_shell(
         print(
             f"side: --push applies when a shell is opened; side shell {slot} is open."
         )
-    address = address or start_shell(terminal, slot, place, push)
-    attach(address, place)
+    address = address or start_shell(terminal, slot, place, push, viewer)
+    attach(address, place, viewer)
     print(f"side shell {slot}: {address}")
 
 
@@ -742,8 +765,10 @@ def fork(
             " opening it without --notify."
         )
         notify = False
-    # A bad Viewer is found before the session starts, not after, when nothing shows it.
-    current_viewer(host)
+    # A bad Viewer, or a place it cannot open, is found before the session starts, not
+    # after, when nothing shows it.
+    viewer = current_viewer(host)
+    check_place(viewer, place)
     # A peer, not a worker: it outlives the agent, and unless asked the Host types no
     # notes about it into the agent's terminal.
     address = host.start(
@@ -754,7 +779,7 @@ def fork(
         notify=notify,
         place=place,
     )
-    attach(address, place)
+    attach(address, place, viewer)
     print(f"fork {slot}: {address}")
     return 0
 
@@ -1674,7 +1699,9 @@ def run_tool(args: list[str]) -> int:
     kind.add_argument("--failed")
     kind.add_argument("--closed", action="store_true")
     forked = sub.add_parser("fork", exit_on_error=False)
-    forked.add_argument("--tab", action="store_true")
+    where = forked.add_mutually_exclusive_group()
+    where.add_argument("--tab", action="store_true")
+    where.add_argument("--window", action="store_true")
     forked.add_argument("--notify", action="store_true")
     forked.add_argument("prompt", nargs="?")
     try:
@@ -1694,7 +1721,7 @@ def run_tool(args: list[str]) -> int:
         if opts.command == "note":
             return note(opts.shell, opts.failed)
         if opts.command == "fork":
-            place = "tab" if opts.tab else "right"
+            place = "tab" if opts.tab else "window" if opts.window else "right"
             return fork(opts.prompt, claude_args, place, opts.notify)
         return send(opts.shell, opts.text)
     except SideError as error:
@@ -1739,10 +1766,12 @@ def main() -> int:
         except (KeyError, ValueError, IndexError) as error:
             print(f"side: {error!r}", file=sys.stderr)
             return 1
-    place = "right"
-    if "--tab" in args:
-        args = [arg for arg in args if arg != "--tab"]
-        place = "tab"
+    places = [arg for arg in ("--tab", "--window") if arg in args]
+    if len(places) > 1:
+        print("side: --tab and --window cannot be used together", file=sys.stderr)
+        return 2
+    place: Place = "tab" if places == ["--tab"] else "window" if places else "right"
+    args = [arg for arg in args if arg not in ("--tab", "--window")]
     push = "--push" in args
     args = [arg for arg in args if arg != "--push"]
     choice = None

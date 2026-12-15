@@ -6,6 +6,7 @@ import os
 import shlex
 
 from side_shell.backends import (
+    PLACES,
     Capabilities,
     Host,
     Place,
@@ -143,6 +144,7 @@ class HerdrHost:
 
 class HerdrViewer:
     name = "herdr"
+    places = PLACES
 
     def __init__(self, host: Host, run: Runner):
         # `herdr-app` shows the terminals of the Herdr core only.

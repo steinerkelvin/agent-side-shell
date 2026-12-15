@@ -1,27 +1,44 @@
-"""`side` with kitty as the Viewer over an isolated Herdr core, on a virtual display.
+"""`side` with kitty on a virtual display: as the Viewer of an isolated Herdr core, and
+as the Host itself.
 
-The agent is `cat` in a core of its own; the kitty window the person has open runs
-`hc attach` on it. `side` then opens its shell, and the kitty Viewer puts a second
-`hc attach` in a new window. All of it is checked through `kitty @ ls` and `get-text`.
+Over Herdr, the agent is `cat` in a core of its own; the kitty window the person has
+open runs `hc attach` on it. `side` then opens its shell, and the kitty Viewer puts a
+second `hc attach` in a new window. As the Host, the agent is `cat` in a kitty window,
+and the side shell another kitty window. All of it is checked through `kitty @ ls` and
+`get-text`.
 """
 
 import contextlib
 import io
 import json
 import os
+from pathlib import Path
 import shutil
+import socket
 import subprocess
+import tempfile
 import unittest
 from unittest import mock
 
 from side_shell import backends, cli
 from side_shell.backends.herdr import HerdrViewer
-from side_shell.backends.kitty import KittyViewer
-from tests.integration.support import headless_kitty, isolated_herdr, wait_for
+from side_shell.backends.kitty import KittyHost, KittyViewer, live_sockets
+from tests.integration.support import (
+    HERDR_VARS,
+    TMUX_VARS,
+    XDG_VARS,
+    headless_kitty,
+    isolated_herdr,
+    wait_for,
+    without,
+)
 from tests.integration.test_herdr import write_side_command
 
 MISSING = [
     tool for tool in ("hc", "zsh", "jq", "kitty", "xvfb-run") if not shutil.which(tool)
+]
+MISSING_HOST = [
+    tool for tool in ("zsh", "jq", "kitty", "xvfb-run") if not shutil.which(tool)
 ]
 AGENT_WINDOW = 1
 
@@ -184,6 +201,228 @@ class KittyViewerTests(unittest.TestCase):
             self.assertIsInstance(viewer, HerdrViewer)
             self.assertTrue(viewer.no_window())
         self.assertIn("kitty", backends.BACKENDS)
+
+    def fake_app(self, shows: bool) -> str:
+        """A `herdr-app` with a window, showing the agent's terminal or not; its folder."""
+        fake = self.core.root / "fake-bin"
+        fake.mkdir(exist_ok=True)
+        terminals = [{"terminal": self.agent, "pane": "p1"}] if shows else []
+        listing = json.dumps({"spaces": [{"tabs": [{"terminals": terminals}]}]})
+        (fake / "herdr-app").write_text(f"#!/bin/sh\necho '{listing}'\n")
+        (fake / "herdr-app").chmod(0o755)
+        return str(fake)
+
+    def test_the_kitty_showing_the_agent_is_found_without_its_variable(self):
+        # Beside the live kitty, a socket file whose kitty has gone: nothing answers.
+        dead = self.kitty.root / "kitty-1"
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as gone:
+            gone.bind(str(dead))
+        environ = {
+            **self.environ,
+            "PATH": f"{self.fake_app(shows=False)}{os.pathsep}{self.environ['PATH']}",
+            "SIDE_KITTY_SOCKETS": str(self.kitty.root / "kitty-*"),
+        }
+        del environ["KITTY_LISTEN_ON"]
+        self.assertEqual(live_sockets(environ["SIDE_KITTY_SOCKETS"]), [
+            str(self.kitty.socket)
+        ])  # fmt: skip
+        with mock.patch.dict(os.environ, environ, clear=True):
+            viewer = cli.current_viewer(cli.current_host())
+            self.assertIsInstance(viewer, KittyViewer)
+            self.assertEqual(viewer.socket, self.kitty.address)
+            # The Herdr app showing it too, without kitty having the focus: the app.
+            self.kitty.remote("launch", "--type=os-window", "cat")
+            showing = self.fake_app(shows=True)
+            os.environ["PATH"] = f"{showing}{os.pathsep}{environ['PATH']}"
+            self.assertIsInstance(cli.current_viewer(cli.current_host()), HerdrViewer)
+            # And with the focus on kitty's window of it: kitty.
+            self.kitty.remote("focus-window", "--match", f"id:{AGENT_WINDOW}")
+            self.assertIsInstance(cli.current_viewer(cli.current_host()), KittyViewer)
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                cli.open_shell()
+        address = out.getvalue().split()[-1]
+        self.assertEqual(self.side_window(address)["cmdline"][1:], ["attach", address])
+
+    def test_window_opens_an_os_window(self):
+        address = self.open_shell(place="window")
+        side = self.side_window(address)
+        self.assertEqual(len(self.listing()), 2)
+        (own,) = [
+            o for o in self.listing()
+            if side["id"] in [w["id"] for t in o["tabs"] for w in t["windows"]]
+        ]  # fmt: skip
+        self.assertEqual(len([w for t in own["tabs"] for w in t["windows"]]), 1)
+
+
+@unittest.skipIf(MISSING_HOST, f"not installed: {', '.join(MISSING_HOST)}")
+class KittyHostTests(unittest.TestCase):
+    """kitty alone: the agent (`cat`) runs in a kitty window, and so does the side shell."""
+
+    def setUp(self) -> None:
+        stack = contextlib.ExitStack()
+        self.addCleanup(stack.close)
+        root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+        for name in ("home", "run", "bin"):
+            (root / name).mkdir()
+        (root / "run").chmod(0o700)
+        write_side_command(root / "bin")
+        # kitty's environment is every window's: no real home, no Herdr, no tmux.
+        env = without(os.environ, HERDR_VARS + XDG_VARS + TMUX_VARS)
+        env.update(
+            HOME=str(root / "home"),
+            XDG_RUNTIME_DIR=str(root / "run"),
+            PATH=f"{root / 'bin'}{os.pathsep}{env['PATH']}",
+        )
+        self.kitty = stack.enter_context(headless_kitty("cat", env=env))
+        self.assertTrue(wait_for(lambda: self.windows()), "kitty has no window")
+        pid = self.kitty.socket.name.removeprefix("kitty-")
+        # From here on, this process is `side` typed in the agent's window.
+        self.environ = {
+            **self.kitty.env,
+            "KITTY_WINDOW_ID": str(AGENT_WINDOW),
+            "KITTY_PID": pid,
+            "KITTY_LISTEN_ON": self.kitty.address,
+            "TERM": "xterm-kitty",
+        }
+        stack.enter_context(mock.patch.dict(os.environ, self.environ, clear=True))
+        stack.enter_context(contextlib.chdir(root / "home"))
+
+    def listing(self) -> list[dict]:
+        return json.loads(self.kitty.remote("ls"))
+
+    def windows(self) -> list[dict]:
+        return [w for o in self.listing() for t in o["tabs"] for w in t["windows"]]
+
+    def window(self, id: str) -> dict:
+        (found,) = [w for w in self.windows() if str(w["id"]) == id]
+        return found
+
+    def text(self, window: str | int) -> str:
+        return self.kitty.remote(
+            "get-text", "--match", f"id:{window}", "--extent", "all"
+        )
+
+    def wait_for_text(self, window: str | int, text: str, count: int = 1) -> str:
+        screen = wait_for(
+            lambda: (s := self.text(window)).count(text) >= count and s, timeout=15
+        )
+        self.assertTrue(
+            screen, f"{text!r} never showed in {window}:\n{self.text(window)}"
+        )
+        return screen
+
+    def open(self, **kwargs) -> str:
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            cli.open_shell(**kwargs)
+        self.assertRegex(out.getvalue(), r"side shell \d+: \d+\n$")
+        return out.getvalue().split()[-1]
+
+    def type(self, line: str, shows: str, slot: int = 1) -> None:
+        host = cli.current_host()
+        host.send(cli.shell_name(str(AGENT_WINDOW), slot), line)
+        self.wait_for_text(host.window(cli.shell_name(str(AGENT_WINDOW), slot)), shows)
+
+    # Tests
+
+    def test_it_is_picked_from_the_window_alone(self):
+        host = cli.current_host()
+        self.assertIsInstance(host, KittyHost)
+        viewer = cli.current_viewer(host)
+        self.assertIsInstance(viewer, KittyViewer)
+        self.assertTrue(viewer.own)
+        # Without KITTY_LISTEN_ON: the socket the recommended config gives this kitty.
+        environ = {**self.environ}
+        del environ["KITTY_LISTEN_ON"]
+        self.assertEqual(KittyHost(cli.run, environ).socket, self.kitty.address)
+
+    def test_a_side_shell_opens_to_the_right_and_runs_commands(self):
+        address = self.open()
+        side = self.window(address)
+        self.assertEqual(side["user_vars"]["side_name"], cli.shell_name("1"))
+        (tab,) = [t for o in self.listing() for t in o["tabs"]]
+        self.assertEqual({w["id"] for w in tab["windows"]}, {AGENT_WINDOW, side["id"]})
+        # Focus went to it, as tmux does.
+        self.assertTrue(side["is_focused"])
+        self.type("echo SIDE-$((40 + 2))", "SIDE-42")
+        self.assertNotIn("SIDE-42", self.text(AGENT_WINDOW))
+        # The recorder is the side shell's own program; the agent's is cat.
+        found = cli.current_host().lookup(cli.shell_name("1"))
+        assert found is not None
+        self.assertTrue(cli.is_recorder(found.foreground_argv))
+        self.assertEqual(cli.current_host().foreground_argv("1"), ("cat",))
+
+    def test_tab_and_window(self):
+        self.open(place="tab")
+        tabs = [t for o in self.listing() for t in o["tabs"]]
+        self.assertEqual(len(tabs), 2)
+        self.assertEqual(len(self.listing()), 1)
+        address = self.open(new=True, place="window")
+        self.assertEqual(len(self.listing()), 2)
+        self.assertEqual(self.window(address)["user_vars"]["side_name"], "side-1-2")
+
+    def test_read_gives_the_screen_and_lines_above_it(self):
+        self.open()
+        name = cli.shell_name("1")
+        rows = self.window(cli.current_host().window(name))["lines"]
+        self.type(f"seq 1 {rows + 50}; echo DONE-$((1 + 1))", "DONE-2")
+        host = cli.current_host()
+        everything = host.read(name)
+        screen = host.read(name, 0)
+        above = host.read(name, 5)
+        self.assertIn("\n1\n", everything)
+        self.assertNotIn("\n1\n", screen)
+        self.assertTrue(above.endswith(screen), (above, screen))
+        self.assertEqual(len(above.splitlines()) - len(screen.splitlines()), 5)
+        # A long line is the rows the screen shows, as in tmux.
+        width = self.window(host.window(name))["columns"]
+        self.type(f"printf 'x%.0s' $(seq 1 {width * 2 - 3}); echo; echo WIDE", "WIDE")
+        rows = "\n" + "x" * width + "\n" + "x" * (width - 3) + "\n"
+        self.assertIn(rows, host.read(name, 0))
+
+    def test_send_and_tell_type_the_text_as_it_is(self):
+        self.open()
+        text = 'it\'s "a" \\n $HOME `x` -n'
+        argv = cli.current_host().tell_argv(str(AGENT_WINDOW), text)
+        subprocess.run(argv, env=self.environ, check=True, timeout=30)
+        # cat shows the line as it is typed, then once more when Enter reaches it.
+        self.wait_for_text(AGENT_WINDOW, text, count=2)
+        # A line break is typed as it is: cat gets two lines. The echo and cat's copy
+        # can interleave, so only the count is checked.
+        argv = cli.current_host().tell_argv(str(AGENT_WINDOW), "first\nsecond")
+        subprocess.run(argv, env=self.environ, check=True, timeout=30)
+        screen = self.wait_for_text(AGENT_WINDOW, "second", count=2)
+        self.assertEqual(screen.count("first"), 2, screen)
+
+    def test_tell_fails_where_the_window_is_gone(self):
+        # send-text succeeds when no window has the id; the note must not count as sent.
+        argv = cli.current_host().tell_argv("77", "closing note")
+        result = subprocess.run(
+            argv, env=self.environ, capture_output=True, text=True, timeout=30
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("No matching windows", result.stderr)
+
+    def test_notes_wait_for_the_digest_and_push_types_them(self):
+        host = cli.current_host()
+        self.open()
+        host.send(cli.shell_name("1"), "false")
+        self.type("echo after-$((1 + 1))", "after-2")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            cli.digest({})
+        self.assertIn("cmd=false", out.getvalue())
+        self.assertNotIn("false", self.text(AGENT_WINDOW))
+        # A shell opened with --push types its failure into the agent's window.
+        self.open(new=True, push=True)
+        host.send(cli.shell_name("1", 2), "false")
+        self.wait_for_text(AGENT_WINDOW, "cmd=false")
+
+    def test_a_side_typed_in_the_side_shell_finds_its_window(self):
+        address = self.open()
+        self.kitty.remote("focus-window", "--match", f"id:{AGENT_WINDOW}")
+        self.type("side", f"side shell 1: {address}")
+        self.assertEqual(len(self.windows()), 2)
+        self.assertTrue(self.window(address)["is_focused"])
 
 
 @unittest.skipIf(MISSING, f"not installed: {', '.join(MISSING)}")

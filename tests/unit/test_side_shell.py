@@ -551,6 +551,15 @@ class ForkTests(OpenTests):
         keep = next(call for call in fake.calls if "terminal.keep" in call)
         self.assertEqual(keep[keep.index("--place") + 1], "tab")
 
+    def test_cfork_window_is_side_fork_window_not_both(self):
+        with (
+            mock.patch.object(cli, "main", return_value=0) as side,
+            mock.patch.object(sys, "argv", ["cfork", "--window", "carry on"]),
+        ):
+            self.assertEqual(cfork.main(), 0)
+            self.assertEqual(sys.argv[1:], ["fork", "--window", "carry on"])
+        side.assert_called_once()
+
     def test_direnv_must_have_found_a_file_and_allow_it(self):
         def status(found: object) -> mock.Mock:
             reply = json.dumps({"state": {"foundRC": found}})

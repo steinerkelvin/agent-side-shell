@@ -9,7 +9,10 @@ core with someone's work in them, so:
   own HC_SESSION, and every XDG folder (runtime, state, config, data, cache) and HOME
   inside the temporary folder;
 - kitty runs under `xvfb-run` with WAYLAND_DISPLAY removed, so no window reaches a
-  real screen.
+  real screen;
+- every environment they hand out sets SIDE_KITTY_SOCKETS inside the temporary folder,
+  so a `side` started with it never looks for kitty sockets where a real kitty keeps
+  its own.
 
 Before any `kill-server` or `hc server stop`, the helper asserts that what it is about
 to act on is inside its own temporary folder. Never stop a server any other way.
@@ -54,7 +57,16 @@ XDG_VARS = (
 # A real screen: nothing a test starts may open a window on it.
 DISPLAY_VARS = ("DISPLAY", "WAYLAND_DISPLAY")
 # What names a kitty that is not the test's own.
-KITTY_VARS = ("KITTY_LISTEN_ON", "KITTY_WINDOW_ID", "KITTY_PID", "SIDE_KITTY_SOCKET")
+KITTY_VARS = (
+    "KITTY_LISTEN_ON",
+    "KITTY_WINDOW_ID",
+    "KITTY_PID",
+    "KITTY_PUBLIC_KEY",
+    "SIDE_KITTY_SOCKET",
+    "SIDE_KITTY_SOCKETS",
+)
+# Where `side` looks for kitty sockets when nothing names one.
+SOCKETS_VAR = "SIDE_KITTY_SOCKETS"
 # A Unix socket path is at most 107 bytes; the core's own sockets go below this.
 MAX_RUNTIME_DIR = 48
 
@@ -118,7 +130,10 @@ def private_tmux() -> Iterator[PrivateTmux]:
     tmux = PrivateTmux(
         root=root,
         socket=root / "tmux.sock",
-        env=without(os.environ, TMUX_VARS + HERDR_VARS),
+        env={
+            **without(os.environ, TMUX_VARS + HERDR_VARS + KITTY_VARS),
+            SOCKETS_VAR: str(root / "kitty-*"),
+        },
     )
     try:
         yield tmux
@@ -174,7 +189,7 @@ class IsolatedHerdr:
 
     def assert_isolated(self) -> None:
         """Every path this core can use is inside the temporary folder."""
-        for name in (*XDG_VARS, "HOME"):
+        for name in (*XDG_VARS, "HOME", SOCKETS_VAR):
             assert inside(self.env[name], self.root), (name, self.env[name])
         for name in HERDR_VARS + TMUX_VARS + DISPLAY_VARS:
             if name != "HC_SESSION":
@@ -198,8 +213,11 @@ def isolated_herdr(
     runtime.mkdir(mode=0o700)
     os.chmod(runtime, 0o700)
     assert len(str(runtime)) <= MAX_RUNTIME_DIR, runtime
-    env = without(os.environ, HERDR_VARS + XDG_VARS + TMUX_VARS + DISPLAY_VARS)
+    env = without(
+        os.environ, HERDR_VARS + XDG_VARS + TMUX_VARS + DISPLAY_VARS + KITTY_VARS
+    )
     env.update(
+        SIDE_KITTY_SOCKETS=str(root / "kitty-*"),
         HC_SESSION=session,
         HOME=str(root / "home"),
         XDG_RUNTIME_DIR=str(runtime),
@@ -266,16 +284,23 @@ def headless_kitty(
     argv is what its first window runs (a shell when empty). `env` is the environment
     to start from (an isolated core's, say); WAYLAND_DISPLAY is always removed. `options`
     are kitty settings that replace the defaults (remote control on, the splits layout).
+
+    The socket is named as the recommended config names it, `kitty-{kitty_pid}`, in the
+    temporary folder, which SIDE_KITTY_SOCKETS names for the programs kitty runs.
     """
     for tool in ("kitty", "xvfb-run"):
         if not shutil.which(tool):
             raise RuntimeError(f"{tool} is not installed")
     root = Path(short_tempdir("side-kitty-"))
-    socket = root / "kitty.sock"
+    pattern = root / "kitty-*"
     base = without(
         env if env is not None else os.environ, ("WAYLAND_DISPLAY", *KITTY_VARS)
     )
-    base.update(KITTY_DISABLE_WAYLAND="1", LIBGL_ALWAYS_SOFTWARE="1")
+    base.update(
+        KITTY_DISABLE_WAYLAND="1",
+        LIBGL_ALWAYS_SOFTWARE="1",
+        SIDE_KITTY_SOCKETS=str(pattern),
+    )
     process = subprocess.Popen(
         [
             "xvfb-run",
@@ -295,7 +320,7 @@ def headless_kitty(
                 for arg in ("-o", f"{key}={value}")
             ),
             "--listen-on",
-            f"unix:{socket}",
+            f"unix:{root}/kitty-{{kitty_pid}}",
             *argv,
         ],  # fmt: skip
         env=base,
@@ -304,23 +329,26 @@ def headless_kitty(
         stderr=subprocess.DEVNULL,
         start_new_session=True,
     )
-    kitty = HeadlessKitty(root=root, socket=socket, env=base, process=process)
+    kitty = HeadlessKitty(root=root, socket=root / "kitty", env=base, process=process)
+
+    def started() -> bool:
+        if process.poll() is not None:
+            return True
+        sockets = list(root.glob("kitty-*"))
+        if len(sockets) != 1:
+            return False
+        kitty.socket = sockets[0]
+        return bool(kitty.remote("ls", check=False))
+
     try:
-        ready = wait_for(
-            lambda: (
-                process.poll() is not None
-                or (socket.exists() and kitty.remote("ls", check=False))
-            ),
-            timeout=timeout,
-            interval=0.2,
-        )
+        ready = wait_for(started, timeout=timeout, interval=0.2)
         if not ready or process.poll() is not None:
             raise RuntimeError("kitty did not start on the virtual display")
         yield kitty
     finally:
         try:
             # Only ever the process group this helper started.
-            assert inside(socket, root), socket
+            assert inside(kitty.socket, root), kitty.socket
             if process.poll() is None:
                 os.killpg(process.pid, signal.SIGTERM)
                 try:

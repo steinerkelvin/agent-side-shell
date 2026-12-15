@@ -517,8 +517,8 @@ class HelpTests(unittest.TestCase):
             "--push",
             "SIDE_PUSH=1",
             "nothing is ever typed into the agent's terminal",
-            "tmux has no such notice",
-            "Where nothing is typed (tmux without --push)",
+            "tmux and kitty have no such notice",
+            "Where nothing is typed (tmux or kitty without --push)",
         ):
             with self.subTest(text):
                 self.assertIn(text, " ".join(cli.HELP.split()))
@@ -540,6 +540,8 @@ class OpenAndForkTests(unittest.TestCase):
         os.environ.pop("SIDE_PUSH", None)
         os.environ.pop("SIDE_HOST", None)
         os.environ.pop("HC_TERMINAL_ID", None)
+        # Run from a kitty window, these would pick kitty: tmux's pane is not this one.
+        os.environ.pop("KITTY_WINDOW_ID", None)
         self.cwd = tempfile.TemporaryDirectory()
         self.addCleanup(self.cwd.cleanup)
 

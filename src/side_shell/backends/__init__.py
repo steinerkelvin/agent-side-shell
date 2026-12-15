@@ -2,9 +2,9 @@
 
 A Host runs terminals: it starts a named one, looks one up, reads its screen and types
 into it. A Viewer shows a Host's terminals to a person: in a pane to the right or in a
-tab. Herdr is both today (`hc` is its Host, `herdr-app` its Viewer). A backend that is
-both, like tmux, registers both; a Viewer that sits on another system's Host, like kitty
-on Herdr, registers only a viewer and is handed the Host it works with.
+tab. Herdr is both (`hc` is its Host, `herdr-app` its Viewer), and so are tmux and
+kitty. A Viewer may also sit on another system's Host, as kitty does on Herdr: it is
+handed the Host it works with.
 
 Adding a backend is one module beside `herdr.py` and one line in BACKENDS.
 """
@@ -22,8 +22,11 @@ class SideError(Exception):
 
 
 Runner = Callable[..., subprocess.CompletedProcess[str]]
-# Where a new view of a terminal goes: beside the focused one, or in a tab of its own.
-Place = Literal["right", "tab"]
+# Where a new view of a terminal goes: beside the focused one, in a tab of its own, or
+# in a window of its own (kitty only).
+Place = Literal["right", "tab", "window"]
+# What every Viewer can do; one that can do more names its own.
+PLACES: tuple[Place, ...] = ("right", "tab")
 
 
 def run(*argv: str) -> subprocess.CompletedProcess[str]:
@@ -154,6 +157,8 @@ class Host(Protocol):
 
 class Viewer(Protocol):
     name: str
+    # Where `show` can put a new view.
+    places: tuple[Place, ...]
 
     def no_window(self) -> bool:
         """True when there is no window at all to show a terminal in."""
@@ -201,6 +206,11 @@ class Backend:
     # Environment variables that, set and not empty, offer this Viewer when the Host's
     # own has no window to show a terminal in (kitty on Herdr, in a remote session).
     detect_viewer: tuple[str, ...] = ()
+    # Hosts whose terminals this Viewer may already be showing, and "module:function"
+    # that says where: called with the Host, the agent's terminal, a Runner and the
+    # environment, it returns that Viewer and whether its view has the focus, or None.
+    shows_hosts: tuple[str, ...] = ()
+    showing: str | None = None
 
 
 # Detection tries them in this order.
@@ -215,10 +225,14 @@ BACKENDS: dict[str, Backend] = {
         viewer=f"{__name__}.tmux:TmuxViewer",
         detect=("TMUX_PANE",),
     ),
-    # A Viewer only: it shows the terminals of whichever Host it is handed.
+    # Its own windows, and also the terminals of a Host with an attach command.
     "kitty": Backend(
+        host=f"{__name__}.kitty:KittyHost",
         viewer=f"{__name__}.kitty:KittyViewer",
+        detect=("KITTY_WINDOW_ID",),
         detect_viewer=("KITTY_LISTEN_ON", "SIDE_KITTY_SOCKET"),
+        shows_hosts=("herdr",),
+        showing=f"{__name__}.kitty:showing",
     ),
 }
 # With nothing detected: the Host then says what it needs, as `side` always has.
@@ -258,8 +272,10 @@ def host_name(environ: Mapping[str, str] = os.environ) -> str:
     """SIDE_HOST when set, else the backend whose variables are set.
 
     With several set, one terminal is inside another, and the inner one wins: tmux in a
-    Herdr terminal is tmux, since a note typed into the Herdr terminal would land in
-    whichever tmux pane has the focus.
+    Herdr terminal or a kitty window is tmux, since a note typed into the outer terminal
+    would land in whichever tmux pane has the focus. A Herdr terminal is shown in a
+    kitty window, never run by one: with both set it is Herdr, and KITTY_WINDOW_ID was
+    only inherited from the kitty the core was started in.
     """
     if explicit := environ.get("SIDE_HOST"):
         return explicit
@@ -269,9 +285,9 @@ def host_name(environ: Mapping[str, str] = os.environ) -> str:
         if backend.host and any(environ.get(var) for var in backend.detect)
     ]
     if "tmux" in found and len(found) > 1:
-        return (
-            "tmux" if in_tmux_pane(environ) else next(n for n in found if n != "tmux")
-        )
+        if in_tmux_pane(environ):
+            return "tmux"
+        found.remove("tmux")
     return found[0] if found else DEFAULT_HOST
 
 
@@ -288,19 +304,66 @@ def no_window(viewer: Viewer) -> bool:
         return True
 
 
+def shows(viewer: Viewer, terminal: str) -> bool:
+    """Whether the Viewer has a view of the terminal; False when it cannot say."""
+    try:
+        return viewer.find_pane(terminal) is not None
+    except (OSError, SideError, ValueError, KeyError, TypeError):
+        return False
+
+
+def shown_elsewhere(
+    host: Host, own: Viewer, runner: Runner, environ: Mapping[str, str]
+) -> Viewer | None:
+    """The Viewer the person sees the agent's terminal in; None when no other shows it.
+
+    The agent's terminal may be on screen in the Host's own Viewer, in another one (an
+    `hc attach` in a kitty window), or in both. The one that shows it is used; with
+    both, the other one only when its view has the focus, since the Host's own cannot
+    say whether it has. The Host's own is asked only once another has been found, and
+    a Host that no other Viewer looks for costs nothing here.
+    """
+    finders = [
+        backend.showing
+        for name, backend in BACKENDS.items()
+        if backend.viewer
+        and backend.showing
+        and name != host.name
+        and host.name in backend.shows_hosts
+    ]
+    if not finders:
+        return None
+    try:
+        terminal = host.agent_terminal()
+    except SideError:
+        return None
+    found = [
+        hit for spec in finders if (hit := load(spec)(host, terminal, runner, environ))
+    ]
+    if not found:
+        return None
+    # A focused view first; the first found among equals.
+    elsewhere, focused = max(found, key=lambda hit: hit[1])
+    return elsewhere if focused or not shows(own, terminal) else own
+
+
 def select_viewer(
     host: Host, runner: Runner = run, environ: Mapping[str, str] = os.environ
 ) -> Viewer:
-    """SIDE_VIEWER when set, else the Host's own backend's viewer.
+    """SIDE_VIEWER when set, else the Viewer the person sees the agent's terminal in.
 
-    Unless the Host's own Viewer has no window, and a Viewer-only backend's variables
-    are set (KITTY_LISTEN_ON): that one, when it can work with the Host. Where they are
-    not set, nothing is asked of the Host's Viewer, so it behaves as it always has.
+    That is another Viewer when it shows the agent's terminal and the Host's own does
+    not, or shows it in the focused window (see shown_elsewhere). Failing that, the
+    Host's own backend's viewer; unless it has no window, and a Viewer-only backend's
+    variables are set (KITTY_LISTEN_ON): that one, when it can work with the Host.
+    Where they are not set, nothing is asked of the Host's Viewer.
     """
     if explicit := environ.get("SIDE_VIEWER"):
         factory = load(pick("viewer", explicit))
         return factory(host, runner)  # type: ignore[return-value]
     own: Viewer = load(pick("viewer", host.name))(host, runner)  # type: ignore[assignment]
+    if elsewhere := shown_elsewhere(host, own, runner, environ):
+        return elsewhere
     offered = [
         name
         for name, backend in BACKENDS.items()

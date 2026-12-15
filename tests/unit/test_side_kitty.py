@@ -2,14 +2,24 @@
 
 import json
 import os
+from pathlib import Path
 import subprocess
+import tempfile
 import unittest
 from unittest import mock
 
 from side_shell import backends
 from side_shell.backends import SideError
+from side_shell.backends import kitty as kitty_backend
 from side_shell.backends.herdr import HerdrHost, HerdrViewer
-from side_shell.backends.kitty import KittyViewer, listen_address, same_command
+from side_shell.backends.kitty import (
+    KittyViewer,
+    listen_address,
+    live_sockets,
+    same_command,
+    socket_pattern,
+)
+from side_shell.backends.tmux import TmuxHost
 
 SOCKET = "unix:/run/user/1000/kitty-77"
 ENV = {"KITTY_LISTEN_ON": SOCKET}
@@ -394,6 +404,186 @@ class SelectionTests(unittest.TestCase):
         with mock.patch.dict(os.environ, ENV, clear=True):
             with self.assertRaisesRegex(SideError, "no attach command"):
                 backends.select_viewer(host, runner, {"SIDE_VIEWER": "kitty"})
+
+
+def os_windows(*windows: dict, focused: bool = True) -> list[dict]:
+    """One OS window with one tab holding these windows; both focused or not."""
+    return [
+        {
+            "id": 1,
+            "is_focused": focused,
+            "is_active": True,
+            "tabs": [
+                {"id": 1, "is_focused": focused, "is_active": True, "windows": windows}
+            ],
+        }
+    ]
+
+
+def shown(id: int, cmdline: list[str], focused: bool = False, **user_vars) -> dict:
+    return {**window(id, cmdline, **user_vars), "is_focused": focused}
+
+
+class Screens:
+    """`herdr-app ls`, and `kitty @ ls` on each socket: what each shows."""
+
+    def __init__(self, app: bool | None, kitties: dict[str, list[dict] | None]):
+        # app: True shows t2, False has a window without it, None has no window.
+        self.app = app
+        self.kitties = kitties
+        self.calls: list[tuple[str, ...]] = []
+
+    def __call__(self, *argv: str) -> subprocess.CompletedProcess[str]:
+        self.calls.append(argv)
+        if argv[0] == "herdr-app":
+            if self.app is None:
+                return done("", 1, "no Herdr window")
+            terminals = [{"terminal": "t2", "pane": "p1"}] if self.app else []
+            return done(json.dumps({"spaces": [{"tabs": [{"terminals": terminals}]}]}))
+        socket = argv[3]
+        listing = self.kitties.get(socket)
+        if listing is None:
+            return done("", 1, f"Error: Failed to connect to {socket}: refused\n")
+        return done(json.dumps(listing))
+
+    def asked(self, program: str) -> int:
+        return sum(call[0] == program for call in self.calls)
+
+
+AGENT_HC = ["/usr/bin/hc", "attach", "t2"]
+
+
+class ViewerChoiceTests(unittest.TestCase):
+    """Under Herdr: the Viewer that shows the agent's terminal is the one used."""
+
+    def choose(
+        self,
+        screens: Screens,
+        sockets: list[str],
+        environ: dict[str, str] | None = None,
+    ):
+        environ = {"HC_TERMINAL_ID": "t2", **(environ or {})}
+        with (
+            mock.patch.dict(os.environ, environ, clear=True),
+            mock.patch(
+                "side_shell.backends.kitty.live_sockets", return_value=sockets
+            ) as found,
+        ):
+            view = backends.select_viewer(HerdrHost(screens), screens, environ)
+        self.searched = found.call_count
+        return view
+
+    def test_kitty_alone_shows_it_and_is_used_on_its_own_socket(self):
+        screens = Screens(False, {"unix:/k/kitty-2": os_windows(shown(3, AGENT_HC))})
+        view = self.choose(screens, ["/k/kitty-1", "/k/kitty-2"])
+        self.assertIsInstance(view, KittyViewer)
+        self.assertEqual(view.socket, "unix:/k/kitty-2")
+        # The side shell is handed the socket where the window was found.
+        self.assertEqual(view.shell_env()["KITTY_LISTEN_ON"], "unix:/k/kitty-2")
+
+    def test_the_app_alone_shows_it(self):
+        screens = Screens(True, {"unix:/k/kitty-1": os_windows(shown(3, ["zsh"]))})
+        self.assertIsInstance(self.choose(screens, ["/k/kitty-1"]), HerdrViewer)
+
+    def test_both_show_it_kitty_only_with_the_focus(self):
+        for focused, kind in ((True, KittyViewer), (False, HerdrViewer)):
+            with self.subTest(focused=focused):
+                listing = os_windows(shown(3, AGENT_HC, focused=focused))
+                screens = Screens(True, {"unix:/k/kitty-1": listing})
+                self.assertIsInstance(self.choose(screens, ["/k/kitty-1"]), kind)
+
+    def test_a_focused_window_needs_its_tab_and_os_window_focused_too(self):
+        listing = os_windows(shown(3, AGENT_HC, focused=True), focused=False)
+        screens = Screens(True, {"unix:/k/kitty-1": listing})
+        self.assertIsInstance(self.choose(screens, ["/k/kitty-1"]), HerdrViewer)
+
+    def test_of_two_kittys_the_focused_one(self):
+        screens = Screens(
+            False,
+            {
+                "unix:/k/kitty-1": os_windows(shown(3, AGENT_HC), focused=False),
+                "unix:/k/kitty-2": os_windows(shown(5, AGENT_HC, focused=True)),
+            },
+        )
+        view = self.choose(screens, ["/k/kitty-1", "/k/kitty-2"])
+        self.assertEqual(view.socket, "unix:/k/kitty-2")
+
+    def test_neither_shows_it_as_before(self):
+        screens = Screens(False, {"unix:/k/kitty-1": os_windows(shown(3, ["zsh"]))})
+        self.assertIsInstance(self.choose(screens, ["/k/kitty-1"]), HerdrViewer)
+        # No app window, and kitty's variable set: kitty, as before.
+        screens = Screens(None, {SOCKET: os_windows(shown(3, ["zsh"]))})
+        view = self.choose(screens, [], ENV)
+        self.assertIsInstance(view, KittyViewer)
+        self.assertEqual(view.socket, SOCKET)
+
+    def test_a_dead_socket_is_skipped_quietly(self):
+        # Gone between the search and the call: kitty cannot connect.
+        screens = Screens(
+            False,
+            {"unix:/k/kitty-2": os_windows(shown(3, AGENT_HC))},
+        )
+        view = self.choose(screens, ["/k/kitty-1", "/k/kitty-2"])
+        self.assertEqual(view.socket, "unix:/k/kitty-2")
+        self.assertEqual(screens.asked("kitty"), 2)
+
+    def test_a_kitty_refusing_remote_control_is_skipped(self):
+        class Refusing(Screens):
+            def __call__(self, *argv: str):
+                if argv[0] == "kitty" and argv[3] == "unix:/k/kitty-1":
+                    self.calls.append(argv)
+                    return done("", 1, "Error: Remote control is disabled\n")
+                return super().__call__(*argv)
+
+        screens = Refusing(False, {"unix:/k/kitty-2": os_windows(shown(3, AGENT_HC))})
+        view = self.choose(screens, ["/k/kitty-1", "/k/kitty-2"])
+        self.assertEqual(view.socket, "unix:/k/kitty-2")
+
+    def test_the_socket_in_the_environment_is_the_only_one_asked(self):
+        screens = Screens(False, {SOCKET: os_windows(shown(3, AGENT_HC))})
+        view = self.choose(screens, ["/k/kitty-1"], ENV)
+        self.assertEqual(view.socket, SOCKET)
+        self.assertEqual(self.searched, 0)
+        self.assertEqual(screens.asked("kitty"), 1)
+
+    def test_a_window_side_opened_or_one_typing_the_command_shows_it(self):
+        typed = {**shown(4, ["/bin/zsh"]), "foreground_processes": [
+            {"pid": 9, "cmdline": ["hc", "attach", "t2"], "cwd": "/"}
+        ]}  # fmt: skip
+        for match in (shown(3, ["hc", "attach", "t9"], side_address="t2"), typed):
+            with self.subTest(match["id"]):
+                screens = Screens(False, {"unix:/k/kitty-1": os_windows(match)})
+                self.assertIsInstance(self.choose(screens, ["/k/kitty-1"]), KittyViewer)
+
+    def test_a_bare_attach_names_no_terminal_and_is_not_taken(self):
+        bare = os_windows(shown(3, ["hc", "attach"]))
+        screens = Screens(False, {"unix:/k/kitty-1": bare})
+        self.assertIsInstance(self.choose(screens, ["/k/kitty-1"]), HerdrViewer)
+
+    def test_no_kitty_anywhere_asks_nothing(self):
+        screens = Screens(True, {})
+        self.assertIsInstance(self.choose(screens, []), HerdrViewer)
+        self.assertEqual(screens.calls, [])
+
+    def test_other_hosts_never_look_for_kitty(self):
+        environ = {"TMUX_PANE": "%1"}
+        with (
+            mock.patch.dict(os.environ, environ, clear=True),
+            mock.patch("side_shell.backends.kitty.live_sockets") as found,
+        ):
+            backends.select_viewer(TmuxHost(done), done, environ)
+        found.assert_not_called()
+
+    def test_the_search_skips_what_is_not_a_socket(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "kitty-1").write_text("")
+            Path(tmp, "kitty-2").mkdir()
+            self.assertEqual(live_sockets(f"{tmp}/kitty-*"), [])
+            self.assertEqual(live_sockets(f"{tmp}/none-*"), [])
+
+    def test_the_place_looked_in_can_be_named(self):
+        self.assertEqual(socket_pattern({}), kitty_backend.SOCKET_PATTERN)
+        self.assertEqual(socket_pattern({"SIDE_KITTY_SOCKETS": "/r/k-*"}), "/r/k-*")
 
 
 if __name__ == "__main__":

@@ -1,4 +1,7 @@
-"""`cfork` is short for `side fork --tab`: a copy of the agent's Claude session in a new tab."""
+"""`cfork` is short for `side fork --tab`: a copy of the agent's Claude session in a new tab.
+
+`cfork --window` is `side fork --window`, a new kitty OS window instead.
+"""
 
 import sys
 
@@ -6,7 +9,9 @@ from side_shell import cli
 
 
 def main() -> int:
-    sys.argv[1:] = ["fork", "--tab", *sys.argv[1:]]
+    # --tab and --window cannot go together, so --window takes the place of the tab.
+    place = [] if "--window" in sys.argv[1:] else ["--tab"]
+    sys.argv[1:] = ["fork", *place, *sys.argv[1:]]
     return cli.main()
 
 
