@@ -62,6 +62,20 @@ class SelectionTests(unittest.TestCase):
         self.assertTrue(HerdrHost(done).capabilities.holds_while_draft)
 
 
+class BareTerminalTests(unittest.TestCase):
+    def test_with_no_terminal_system_the_error_names_the_ones_that_work(self):
+        # Herdr is the fallback Host: its error is what a bare terminal gets.
+        with mock.patch.dict(os.environ, {}, clear=True):
+            host = backends.select_host(environ={})
+            for ask in (host.own_terminal, host.agent_terminal):
+                with self.assertRaises(SideError) as raised:
+                    ask()
+                said = str(raised.exception)
+                for name in ("hc run", "tmux", "kitty"):
+                    self.assertIn(name, said)
+                self.assertNotIn("Herdr app", said)
+
+
 class NoHoldHost(HerdrHost):
     capabilities = Capabilities(holds_while_draft=False)
 

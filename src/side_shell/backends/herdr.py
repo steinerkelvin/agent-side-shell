@@ -20,6 +20,12 @@ HISTORY_LINES = "1000000"
 # What picks the core `hc` talks to: the session's name, a socket named outright, and
 # the runtime folder its socket is found under.
 CORE_VARS = ("HC_SESSION", "HC_SOCKET", "XDG_RUNTIME_DIR")
+# Herdr is also what `side` falls back to when it finds no terminal system at all, so
+# this is what a person in a bare terminal reads.
+NO_TERMINAL = (
+    "this terminal is not one `side` can work in. Start the agent in a Herdr terminal "
+    "(`hc run claude`), in tmux, or in a kitty window with remote control on"
+)
 
 
 class HerdrHost:
@@ -33,14 +39,14 @@ class HerdrHost:
     def own_terminal(self) -> str:
         terminal = os.environ.get("HC_TERMINAL_ID")
         if not terminal:
-            raise SideError("run this inside a Herdr app terminal")
+            raise SideError(NO_TERMINAL)
         return terminal
 
     def agent_terminal(self) -> str:
         # A side shell's own `side` passes the agent's terminal as SIDE_OWNER.
         terminal = os.environ.get("SIDE_OWNER") or os.environ.get("HC_TERMINAL_ID")
         if not terminal:
-            raise SideError("run this inside a Herdr app terminal")
+            raise SideError(NO_TERMINAL)
         return terminal
 
     def start(
