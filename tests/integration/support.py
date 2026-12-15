@@ -1,0 +1,332 @@
+"""Private copies of the systems `side` drives, for integration tests.
+
+Each helper starts its own server inside a fresh temporary folder and stops only that
+one. A machine that runs these tests may also run a real tmux server and a real Herdr
+core with someone's work in them, so:
+
+- tmux runs with `-S <temp>/tmux.sock -f /dev/null`, with TMUX and TMUX_TMPDIR removed;
+- Herdr's `hc` runs with every variable that names a core or a terminal removed, its
+  own HC_SESSION, and every XDG folder (runtime, state, config, data, cache) and HOME
+  inside the temporary folder;
+- kitty runs under `xvfb-run` with WAYLAND_DISPLAY removed, so no window reaches a
+  real screen.
+
+Before any `kill-server` or `hc server stop`, the helper asserts that what it is about
+to act on is inside its own temporary folder. Never stop a server any other way.
+"""
+
+from collections.abc import Iterator, Mapping
+import contextlib
+from dataclasses import dataclass
+import json
+import os
+from pathlib import Path
+import shutil
+import signal
+import subprocess
+import tempfile
+import time
+
+# Variables that point a tool at an existing server or terminal.
+TMUX_VARS = ("TMUX", "TMUX_TMPDIR", "TMUX_PANE")
+HERDR_VARS = (
+    "HC_TERMINAL_ID",
+    "HC_TERMINAL_SOCKET",
+    "HC_SCOPE",
+    "HC_SOCKET",
+    "HC_SESSION",
+    "SIDE_OWNER",
+    "SIDE_HOST",
+    "SIDE_VIEWER",
+    "SIDE_SPOOL",
+    "SIDE_STATE_DIR",
+    "SIDE_SLOT",
+    "KITTY_LISTEN_ON",
+    "SIDE_KITTY_SOCKET",
+)
+XDG_VARS = (
+    "XDG_RUNTIME_DIR",
+    "XDG_STATE_HOME",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "XDG_CACHE_HOME",
+)
+# A real screen: nothing a test starts may open a window on it.
+DISPLAY_VARS = ("DISPLAY", "WAYLAND_DISPLAY")
+# What names a kitty that is not the test's own.
+KITTY_VARS = ("KITTY_LISTEN_ON", "KITTY_WINDOW_ID", "KITTY_PID", "SIDE_KITTY_SOCKET")
+# A Unix socket path is at most 107 bytes; the core's own sockets go below this.
+MAX_RUNTIME_DIR = 48
+
+
+def without(environ: Mapping[str, str], names: tuple[str, ...]) -> dict[str, str]:
+    return {key: value for key, value in environ.items() if key not in names}
+
+
+def inside(path: str | os.PathLike[str], folder: str | os.PathLike[str]) -> bool:
+    return Path(path).resolve().is_relative_to(Path(folder).resolve())
+
+
+def short_tempdir(prefix: str) -> str:
+    """A new temporary folder with a path short enough to hold sockets."""
+    base = os.environ.get("TMPDIR") or "/tmp"
+    if len(base) > 24:
+        base = "/tmp"
+    return tempfile.mkdtemp(prefix=prefix, dir=base)
+
+
+def wait_for(check, timeout: float = 10.0, interval: float = 0.1):
+    """Call check until it returns something true; that value, or the last one."""
+    deadline = time.monotonic() + timeout
+    while True:
+        got = check()
+        if got or time.monotonic() >= deadline:
+            return got
+        time.sleep(interval)
+
+
+# tmux
+
+
+@dataclass
+class PrivateTmux:
+    root: Path
+    socket: Path
+    env: dict[str, str]
+
+    def argv(self, *args: str) -> list[str]:
+        return ["tmux", "-S", str(self.socket), "-f", "/dev/null", *args]
+
+    def run(self, *args: str, check: bool = True) -> str:
+        done = subprocess.run(
+            self.argv(*args), env=self.env, capture_output=True, text=True, timeout=30
+        )
+        if check and done.returncode != 0:
+            raise AssertionError(f"tmux {' '.join(args)}: {done.stderr.strip()}")
+        return done.stdout
+
+
+@contextlib.contextmanager
+def private_tmux() -> Iterator[PrivateTmux]:
+    """A tmux server of its own, on a socket in a fresh temporary folder.
+
+    No session is started: the first `new-session` starts the server.
+    """
+    if not shutil.which("tmux"):
+        raise RuntimeError("tmux is not installed")
+    root = Path(short_tempdir("side-tmux-"))
+    tmux = PrivateTmux(
+        root=root,
+        socket=root / "tmux.sock",
+        env=without(os.environ, TMUX_VARS + HERDR_VARS),
+    )
+    try:
+        yield tmux
+    finally:
+        try:
+            if tmux.socket.exists():
+                # Only ever this test's own server.
+                assert inside(tmux.socket, root), tmux.socket
+                assert tmux.argv()[1:3] == ["-S", str(tmux.socket)]
+                tmux.run("kill-server", check=False)
+        finally:
+            shutil.rmtree(root, ignore_errors=True)
+
+
+# Herdr core
+
+
+@dataclass
+class IsolatedHerdr:
+    root: Path
+    session: str
+    env: dict[str, str]
+
+    def run(self, *args: str, check: bool = True, timeout: float = 30) -> str:
+        done = subprocess.run(
+            ["hc", *args], env=self.env, capture_output=True, text=True, timeout=timeout
+        )
+        if check and done.returncode != 0:
+            raise AssertionError(f"hc {' '.join(args)}: {done.stderr.strip()}")
+        return done.stdout
+
+    def start(self, name: str, *argv: str, parent: str | None = None) -> str:
+        """Run argv in a new background terminal; its address."""
+        extra = (
+            ["--parent", parent, "--outlive-parent", "--no-notify"] if parent else []
+        )
+        out = self.run("run", "--bg", "--json", "--name", name, *extra, "--", *argv)
+        return json.loads(out)["address"]
+
+    def read(self, terminal: str, lines: int = 200) -> str:
+        return self.run("read", terminal, "--lines", str(lines))
+
+    def wait_for_text(self, terminal: str, text: str, timeout: float = 15.0) -> str:
+        """The terminal's screen once it shows the text; AssertionError if it never does."""
+        screen = wait_for(
+            lambda: (s := self.read(terminal)) and text in s and s, timeout=timeout
+        )
+        if not screen:
+            raise AssertionError(
+                f"{text!r} never showed in {terminal}:\n{self.read(terminal)}"
+            )
+        return screen
+
+    def assert_isolated(self) -> None:
+        """Every path this core can use is inside the temporary folder."""
+        for name in (*XDG_VARS, "HOME"):
+            assert inside(self.env[name], self.root), (name, self.env[name])
+        for name in HERDR_VARS + TMUX_VARS + DISPLAY_VARS:
+            if name != "HC_SESSION":
+                assert name not in self.env, name
+        assert self.env["HC_SESSION"] == self.session
+
+
+@contextlib.contextmanager
+def isolated_herdr(
+    session: str = "side-itest", path: list[str] | None = None
+) -> Iterator[IsolatedHerdr]:
+    """A Herdr core of its own, which the first `hc run` starts.
+
+    HOME is inside the temporary folder too, so a shell started in the core reads no
+    one's real zsh files. `path` goes in front of PATH.
+    """
+    if not shutil.which("hc"):
+        raise RuntimeError("hc is not installed")
+    root = Path(short_tempdir("side-hc-"))
+    runtime = root / "run"
+    runtime.mkdir(mode=0o700)
+    os.chmod(runtime, 0o700)
+    assert len(str(runtime)) <= MAX_RUNTIME_DIR, runtime
+    env = without(os.environ, HERDR_VARS + XDG_VARS + TMUX_VARS + DISPLAY_VARS)
+    env.update(
+        HC_SESSION=session,
+        HOME=str(root / "home"),
+        XDG_RUNTIME_DIR=str(runtime),
+        XDG_STATE_HOME=str(root / "state"),
+        XDG_CONFIG_HOME=str(root / "config"),
+        XDG_DATA_HOME=str(root / "data"),
+        XDG_CACHE_HOME=str(root / "cache"),
+    )
+    for name in ("home", "state", "config", "data", "cache"):
+        (root / name).mkdir()
+    if path:
+        env["PATH"] = os.pathsep.join([*path, env.get("PATH", "")])
+    core = IsolatedHerdr(root=root, session=session, env=env)
+    core.assert_isolated()
+    try:
+        yield core
+    finally:
+        try:
+            # Only ever this test's own core: checked again right before the stop.
+            core.assert_isolated()
+            if any(runtime.iterdir()):
+                core.run("server", "stop", check=False)
+        finally:
+            shutil.rmtree(root, ignore_errors=True)
+
+
+# kitty
+
+
+@dataclass
+class HeadlessKitty:
+    root: Path
+    socket: Path
+    env: dict[str, str]
+    process: subprocess.Popen[bytes]
+
+    @property
+    def address(self) -> str:
+        return f"unix:{self.socket}"
+
+    def remote(self, *args: str, check: bool = True) -> str:
+        """`kitty @` against this kitty only."""
+        done = subprocess.run(
+            ["kitty", "@", "--to", self.address, *args],
+            env=self.env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        if check and done.returncode != 0:
+            raise AssertionError(f"kitty @ {' '.join(args)}: {done.stderr.strip()}")
+        return done.stdout
+
+
+@contextlib.contextmanager
+def headless_kitty(
+    *argv: str,
+    env: Mapping[str, str] | None = None,
+    options: Mapping[str, str] | None = None,
+    timeout: float = 30.0,
+) -> Iterator[HeadlessKitty]:
+    """kitty on a virtual X display, remote control on a socket in a temporary folder.
+
+    argv is what its first window runs (a shell when empty). `env` is the environment
+    to start from (an isolated core's, say); WAYLAND_DISPLAY is always removed. `options`
+    are kitty settings that replace the defaults (remote control on, the splits layout).
+    """
+    for tool in ("kitty", "xvfb-run"):
+        if not shutil.which(tool):
+            raise RuntimeError(f"{tool} is not installed")
+    root = Path(short_tempdir("side-kitty-"))
+    socket = root / "kitty.sock"
+    base = without(
+        env if env is not None else os.environ, ("WAYLAND_DISPLAY", *KITTY_VARS)
+    )
+    base.update(KITTY_DISABLE_WAYLAND="1", LIBGL_ALWAYS_SOFTWARE="1")
+    process = subprocess.Popen(
+        [
+            "xvfb-run",
+            "-a",
+            "-s",
+            "-screen 0 1600x900x24",
+            "kitty",
+            "--config",
+            "NONE",
+            "-o",
+            "allow_remote_control=yes",
+            "-o",
+            "enabled_layouts=splits",
+            *(
+                arg
+                for key, value in (options or {}).items()
+                for arg in ("-o", f"{key}={value}")
+            ),
+            "--listen-on",
+            f"unix:{socket}",
+            *argv,
+        ],  # fmt: skip
+        env=base,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    kitty = HeadlessKitty(root=root, socket=socket, env=base, process=process)
+    try:
+        ready = wait_for(
+            lambda: (
+                process.poll() is not None
+                or (socket.exists() and kitty.remote("ls", check=False))
+            ),
+            timeout=timeout,
+            interval=0.2,
+        )
+        if not ready or process.poll() is not None:
+            raise RuntimeError("kitty did not start on the virtual display")
+        yield kitty
+    finally:
+        try:
+            # Only ever the process group this helper started.
+            assert inside(socket, root), socket
+            if process.poll() is None:
+                os.killpg(process.pid, signal.SIGTERM)
+                try:
+                    process.wait(10)
+                except subprocess.TimeoutExpired:
+                    os.killpg(process.pid, signal.SIGKILL)
+                    process.wait(10)
+        finally:
+            shutil.rmtree(root, ignore_errors=True)

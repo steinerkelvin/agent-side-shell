@@ -1,0 +1,36 @@
+[project]
+name = "agent-side-shell"
+version = "0.1.0"
+description = "A watched shell beside a coding agent's terminal: what runs there is reported to the agent"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.12"
+dependencies = []
+classifiers = [
+  "Environment :: Console",
+  "Operating System :: POSIX :: Linux",
+  "Programming Language :: Python :: 3",
+]
+
+[project.urls]
+Repository = "https://github.com/steinerkelvin/agent-side-shell"
+
+[project.scripts]
+side = "side_shell.cli:main"
+cfork = "side_shell.cfork:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/side_shell"]
+# Editor types `herdr-app check` writes beside a mod; the mods need only main.js and mod.json.
+exclude = ["src/side_shell/herdr_mods/*/gpui-kit.d.ts", "src/side_shell/herdr_mods/*/jsconfig.json"]
+
+[tool.hatch.build.targets.sdist]
+include = ["src/side_shell", "tests", "README.md", "LICENSE"]
+
+[tool.ruff]
+target-version = "py312"

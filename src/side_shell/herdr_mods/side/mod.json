@@ -1,0 +1,8 @@
+{
+  "place": "none",
+  "title": "Side shell",
+  "overlay": { "width": 2, "height": 2 },
+  "palette": [
+    { "title": "Open side shell", "command": "mod.open", "args": { "name": "side" }, "words": "side shell watched zsh claude agent" }
+  ]
+}

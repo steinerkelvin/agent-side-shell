@@ -4,3 +4,8 @@
 __pycache__/
 *.egg-info/
 .venv/
+# Written by Claude Code for an editor when it loads the plugin from this folder.
+plugin/.claude-plugin/types/
+# Editor types `herdr-app check` writes beside a mod.
+src/side_shell/herdr_mods/*/gpui-kit.d.ts
+src/side_shell/herdr_mods/*/jsconfig.json

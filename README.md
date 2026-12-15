@@ -1,11 +1,226 @@
 # agent-side-shell
 
-`side` opens a watched shell beside a coding agent's terminal. Commands you run there
-are reported to the agent: a failed one at once, quiet ones with your next prompt.
+<!-- demo animation goes here -->
 
-Status: the code is being moved here from a private workspace. Nothing is installable
-yet.
+`side` opens a second shell next to the terminal where your coding agent runs. You run your own
+commands there, such as tests or a build. The agent learns what ran and what failed without
+you pasting anything. A failed command reaches the agent as a message. Quiet commands are added to
+your next prompt. The agent can also read what any command printed, wait for one that is still
+running, and send text into the shell.
+
+It is for people who use Claude Code in a terminal on Linux. It works with the Herdr app, with tmux,
+and with kitty over a Herdr core.
+
+## Install
+
+```sh
+nix profile add github:steinerkelvin/agent-side-shell
+```
+
+This installs `side` and a shorthand, `cfork`, for `side fork --tab`. The package also puts zsh,
+direnv and jq on `side`'s search path after your own copies. The side shell is always zsh, and it
+loads your normal `~/.zshrc` first.
+
+Then install the Claude Code plugin. It carries the hook that hands the agent your quiet commands
+at each prompt, and `side fork` needs it to find the session to copy:
+
+```
+/plugin marketplace add steinerkelvin/agent-side-shell
+/plugin install side-shell
+```
+
+Users of the Herdr app can also copy the two Herdr mods that ship with `side` into place:
+
+```sh
+side mods install
+```
+
+That writes `side` (open a side shell from a key or the command palette) and `side-shells` (a
+dialog listing an agent's side shells) into `${XDG_CONFIG_HOME:-~/.config}/herdr-app/mods/`. It
+then prints two optional lines for the `"global"` section of your `keys.json`, which it does not
+edit:
+
+```
+"ctrl-shift-s": "mod.open:side"
+"ctrl-alt-s": "mod.open:side-shells"
+```
+
+Herdr, tmux and kitty are not installed by this package. Bring your own.
+
+## A quick tour
+
+Run these in the agent's terminal, or in a side shell (where they act for the agent's terminal).
+
+- `side` opens a side shell in a pane to the right, or focuses the first one if it is already open.
+- `side new` opens another one, in the lowest free number. `side 2` opens shell 2, or focuses it.
+- `--tab` on `side`, `side new`, `side N` or `side fork` opens a new tab (a new window in tmux)
+  instead of a pane.
+- `side tell` sends the agent the result of the last finished command and the end of its output.
+- `side output` prints what recent commands printed. `side wait` blocks until the running command
+  ends. `side ls` lists the side shells.
+- `side fork` starts a new Claude session as a copy of the agent's conversation, in a pane to the
+  right. The original goes on untouched.
+
+A failed command needs nothing from you. The agent sees something like this:
+
+```
+Failed in the side shell: exit=1 dur=0.4s cwd=/srv/app cmd=pytest -x
+What it printed: `side output`.
+```
+
+A command you start with a space is not reported. To report a slow command yourself, add `tell` to
+the line in the side shell. It is sent once the whole line has finished:
+
+```sh
+make all && tell
+make all && tell "built, now check the docs"
+```
+
+On a line of its own, `tell` sends the command before it, and `tell some words` sends just the
+words. `tell -e` writes the message in `$VISUAL` or `$EDITOR` first (default `vi`); quit with text
+to send it, or empty, or with `:cq`, to send nothing.
+
+The agent can use the same commands. Quiet commands arrive with your next prompt:
+
+```
+Commands run in the side shell since the last message:
+- exit=0 dur=2s cwd=/srv/app cmd=git status
+- exit=0 dur=31s cwd=/srv/app cmd=make all
+What they printed: `side output --unread`.
+```
+
+To get one command's output, or to wait for a long one:
+
+```sh
+side output --last 3      # the last three commands, each with exit code, duration and command
+side wait                 # blocks, then prints the exit code and the end of the output
+side ls                   # per shell: state, folder, running or last command, unread count
+```
+
+`side output` of a long output prints the end and the path of a file that holds all of it.
+`side screen` prints the shell's current screen, which also works for full-screen programs. `side
+send TEXT` types text into the shell and presses Enter. `side --help` lists every option.
+
+## Three setups
+
+`side` picks one from the environment: `HC_TERMINAL_ID` means Herdr, `TMUX_PANE` means tmux. You
+can force the choice with `SIDE_HOST` and `SIDE_VIEWER` (`herdr`, `tmux` or `kitty`). Internally,
+a host is whatever runs and owns the terminals; a viewer is whatever shows one in a window.
+
+### Herdr app
+
+Herdr runs agents in terminals that a core (`hc`) owns and a window app (`herdr-app`) displays.
+This is the fullest setup. `side` starts the shell as a child terminal of the agent's, reads its
+screen through `hc read`, and types into the agent with `hc send`. `hc` holds a message back while
+the agent's input box has an unfinished draft, so a note never gets mixed into what you are
+typing. It goes once you send or clear the draft. If the draft stays, `side tell` says so and
+returns.
+
+Closing a side shell tells the agent only when it has commands the agent has not heard of yet.
+
+`side fork --notify` also asks Herdr to tell the agent when the fork is blocked, failed or exited.
+The plugin includes a small status band for Herdr, called held-tells, that shows while a message
+is held. It does nothing outside Herdr.
+
+### tmux
+
+Run `side` in the pane where the agent runs. The side shell is another pane in the same window, or
+with `--tab` a new window. `side` uses `$TMUX` to find the server, so a side shell is always on
+the agent's own server.
+
+By default tmux is "digest only": `side` types nothing into the agent's pane. tmux cannot tell
+whether the agent's input box holds a half-written draft, and a message typed into it would be
+appended to the draft and sent with it. So failures, `tell` messages and quiet commands all wait,
+and `side digest` hands them to the agent at its next prompt. `side tell` says so when it keeps
+a message. The cost: the agent hears about a failure only when you next prompt it.
+
+`--push` changes that. `side --push`, `side new --push` or `side N --push` opens the shell so that
+its failures, its closing note and `tell` messages are typed into the agent's pane as they
+happen, as under Herdr but without any draft check. A shell opened with `side new` inside it
+inherits this. `SIDE_PUSH=1` in the environment does the same for every shell. On a shell that is
+already open, `--push` only says it applies when a shell is opened. Use it when you accept that a
+message may land in the middle of something you were typing.
+
+`side fork --notify` has no tmux equivalent: it prints a line saying so and goes on without it.
+
+### kitty over a Herdr core
+
+kitty has no terminals of its own to offer, so here it is a viewer only. The agent runs in a Herdr
+core terminal, and `side` opens the side shell in a kitty window that runs `hc attach <terminal>`.
+`side` chooses this when the Herdr app has no window to use and `KITTY_LISTEN_ON` or
+`SIDE_KITTY_SOCKET` is set; `SIDE_VIEWER=kitty` forces it. `herdr-app` need not be installed. It
+needs these settings in `kitty.conf` (or the equivalent command-line options):
+
+```
+allow_remote_control socket-only
+listen_on unix:/tmp/kitty-{kitty_pid}
+enabled_layouts splits,*
+```
+
+The `splits` layout must also be the current layout of the tab. If it is not, `side` stops with a
+message naming the fix, `kitty @ goto-layout splits`. `side` finds a window it opened again by a
+user variable on the window, `side_address`, and finds a window you opened by hand with
+`hc attach` by its command line. A shell opened to the right splits the active window of the
+focused kitty window, so run `side` in the window you are watching.
+
+## Limits and known problems
+
+- A bare terminal is not supported. Something has to read the shell's screen and type into the
+  agent's terminal, and a plain terminal emulator can do neither.
+- Claude Code only. The hook, the session lookup for `side fork` and the plugin are built around
+  it.
+- `side` delivers to the terminal, not to the Claude session in it. If you quit Claude and leave
+  the terminal open, a failure note is typed at the shell prompt, where zsh would try to run it
+  (read from the code, not tested). A fresh session in the same terminal also gets the digest of
+  commands that ran for the earlier one. This is an open issue.
+- `side fork` copies the session that last received a prompt in the agent's terminal, found by the
+  hook. After `/clear` it names the old session until the next prompt. A nested `claude -p` run
+  from the agent's terminal overwrites that record; unset `HC_TERMINAL_ID`
+  (`TMUX_PANE` on tmux) for such a call.
+  Quitting Claude in the fork closes its pane. An agent that starts a fork cannot pass
+  `--permission-mode auto`.
+- tmux: nothing here has been run against a real Claude Code or Codex session on tmux. Whether a
+  line break typed with `send-keys` acts as a newline in Claude's input box, and whether the
+  digest hook fires on a prompt there, are assumed, not checked. Only tmux 3.7b was tested; the
+  commands used need 3.0 or later. Pane ids start at `%0` on every server and again after a
+  restart, so each tmux server, and each run of one, keeps its own spools.
+- kitty: tested only with an isolated Herdr core and kitty on a virtual display, and a stand-in
+  for `herdr-app` in the detection test. A real `kitty.conf` on a real screen was not tried. A
+  window `side` opens runs `hc attach` with kitty's environment plus the `HC_SESSION`, `HC_SOCKET`
+  and `XDG_RUNTIME_DIR` that `side` has, so it reaches the same core as `side`.
+- The plugin has not been installed from the marketplace or loaded in a live Claude Code session.
+  That the digest hook fires on a prompt, and the held-tells band under Herdr, are untested.
+- The Nix package has not been built from this repository yet: `nix build`, `nix flake check` and
+  `nix profile add` have not been run, only an evaluation. Only `x86_64-linux` was evaluated. The
+  tests run `hc` and `herdr-app` from your own install, not a pinned one.
 
 ## Development
 
-`nix develop` gives the tools the tests use (tmux, kitty, a virtual display).
+```sh
+nix develop    # python3, zsh, direnv, jq, tmux, kitty, xvfb-run, ruff
+python3 -m unittest discover -s tests/unit -t .
+ruff check . && ruff format --check .
+```
+
+`side` needs only the Python standard library and Python 3.12 or later. The unit tests (no
+sockets) run anywhere, including a sandbox that blocks them.
+
+The integration tests drive real programs over Unix sockets, so they need to run where sockets are
+allowed:
+
+```sh
+scripts/integration-tests            # all of them
+scripts/integration-tests -k tmux    # unittest arguments pass through
+```
+
+The script re-runs itself inside `nix develop` when needed. It needs `tmux`, `kitty` and
+`xvfb-run` (the dev shell supplies them), plus `hc` and `herdr-app` from your own Herdr install
+for the Herdr and kitty tests. The tests are built to touch nothing you are running. tmux tests use
+a private server on a socket in a temporary folder, with `TMUX` and `TMUX_TMPDIR` removed. Herdr
+tests use their own core, with their own session name and runtime, state, config, data and cache
+folders. kitty runs under `xvfb-run` with `WAYLAND_DISPLAY` removed, so no window opens on your
+screen. Each helper checks that what it is about to stop lives in its own temporary folder.
+
+## Licence
+
+MIT. See `LICENSE`.

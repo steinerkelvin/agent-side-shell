@@ -1,0 +1,16 @@
+{
+  "modules": ["./held-tells.tsx"],
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "side digest",
+            "timeout": 3
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "name": "side-shell",
+  "version": "0.1.0",
+  "description": "Hands Claude what ran in its side shell at each prompt, and shows a band while Herdr holds a `tell` back",
+  "author": {
+    "name": "steinerkelvin",
+    "url": "https://github.com/steinerkelvin"
+  },
+  "homepage": "https://github.com/steinerkelvin/agent-side-shell",
+  "license": "MIT",
+  "types": "./types/index.d.ts"
+}

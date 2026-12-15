@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Run the integration tests: the ones that drive a real tmux server, an isolated
+# Herdr core, or kitty on a virtual display. They talk over Unix sockets, so they
+# cannot run inside a sandbox that blocks those.
+#
+#   scripts/integration-tests              every test
+#   scripts/integration-tests -k tmux      unittest arguments pass through
+#
+# Outside the dev shell the script re-runs itself inside it, so tmux, kitty and
+# xvfb-run are the pinned ones.
+set -euo pipefail
+
+root=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
+cd "$root"
+
+if [[ -z "${SIDE_ITEST_IN_SHELL:-}" ]] && ! command -v xvfb-run >/dev/null 2>&1; then
+  exec nix develop "$root" --command env SIDE_ITEST_IN_SHELL=1 "$0" "$@"
+fi
+
+exec python3 -m unittest discover -s tests/integration -t . -v "$@"

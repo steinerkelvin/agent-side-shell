@@ -1,0 +1,11 @@
+{
+  "name": "agent-side-shell",
+  "owner": { "name": "steinerkelvin" },
+  "plugins": [
+    {
+      "name": "side-shell",
+      "source": "./plugin",
+      "description": "Hands Claude what ran in its side shell at each prompt, and shows a band while Herdr holds a `tell` back"
+    }
+  ]
+}

@@ -1,0 +1,8 @@
+{
+  "place": "none",
+  "title": "Side shells",
+  "overlay": { "kind": "dialog", "width": 760, "height": 480 },
+  "palette": [
+    { "title": "Side shells", "command": "mod.open", "args": { "name": "side-shells" }, "words": "side shell list output watched zsh agent" }
+  ]
+}

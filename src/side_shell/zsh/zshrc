@@ -1,0 +1,5 @@
+# Loaded through ZDOTDIR by `side`: the normal zshrc, then the watch hook.
+_side_dir=$ZDOTDIR
+ZDOTDIR=$HOME
+[[ -f "$HOME/.zshrc" ]] && source "$HOME/.zshrc"
+source "$_side_dir/hook.zsh"

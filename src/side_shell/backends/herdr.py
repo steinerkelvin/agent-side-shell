@@ -1,0 +1,183 @@
+"""Herdr: `hc` (the core) is the Host and `herdr-app` (the window) the Viewer."""
+
+from collections.abc import Mapping, Sequence
+import json
+import os
+import shlex
+
+from side_shell.backends import (
+    Capabilities,
+    Host,
+    Place,
+    Runner,
+    SideError,
+    Terminal,
+)
+
+# What `hc read` takes for "all of it".
+HISTORY_LINES = "1000000"
+# What picks the core `hc` talks to: the session's name, a socket named outright, and
+# the runtime folder its socket is found under.
+CORE_VARS = ("HC_SESSION", "HC_SOCKET", "XDG_RUNTIME_DIR")
+
+
+class HerdrHost:
+    name = "herdr"
+    # hc holds a message back while the agent's input box has an unfinished draft.
+    capabilities = Capabilities(holds_while_draft=True)
+
+    def __init__(self, run: Runner):
+        self.run = run
+
+    def own_terminal(self) -> str:
+        terminal = os.environ.get("HC_TERMINAL_ID")
+        if not terminal:
+            raise SideError("run this inside a Herdr app terminal")
+        return terminal
+
+    def agent_terminal(self) -> str:
+        # A side shell's own `side` passes the agent's terminal as SIDE_OWNER.
+        terminal = os.environ.get("SIDE_OWNER") or os.environ.get("HC_TERMINAL_ID")
+        if not terminal:
+            raise SideError("run this inside a Herdr app terminal")
+        return terminal
+
+    def start(
+        self,
+        name: str,
+        argv: Sequence[str],
+        *,
+        parent: str,
+        cwd: str,
+        env: Mapping[str, str] | None = None,
+        notify: bool = False,
+        place: Place = "right",
+    ) -> str:
+        # `place` is the Viewer's business here: herdr-app puts the pane where it is told.
+        # A Herdr terminal starts with the core's environment: what it needs is named.
+        prefix = (
+            ["env", *(f"{key}={value}" for key, value in env.items())] if env else []
+        )
+        result = self.run(
+            # Without notify, hc types no notes about it into the parent's terminal.
+            "hc", "run", "--bg", "--json", "--name", name, "--parent", parent,
+            "--outlive-parent", *([] if notify else ["--no-notify"]),
+            "--cwd", cwd, "--", *prefix, *argv,
+        )  # fmt: skip
+        if result.returncode != 0:
+            raise SideError(result.stderr.strip() or "hc run failed")
+        return json.loads(result.stdout)["address"]
+
+    def lookup(self, name: str) -> Terminal | None:
+        try:
+            result = self.run("hc", "get", name, "--json")
+            got = json.loads(result.stdout) if result.returncode == 0 else None
+        except (OSError, ValueError):
+            return None
+        if not isinstance(got, dict):
+            return None
+        front = got.get("foreground")
+        front = front if isinstance(front, dict) else {}
+        return Terminal(
+            address=got.get("address"),
+            live=got.get("state") == "live",
+            # hc's top-level cwd is where it started; foreground's is where it is now.
+            cwd=got.get("cwd"),
+            foreground_cwd=front.get("cwd"),
+            foreground_argv=tuple(front.get("argv") or ()),
+        )
+
+    def read(self, name: str, lines: int | None = None) -> str:
+        count = HISTORY_LINES if lines is None else str(lines)
+        try:
+            result = self.run("hc", "read", name, "--lines", count)
+        except OSError as error:
+            raise SideError(f"hc read failed: {error}") from error
+        if result.returncode != 0:
+            raise SideError(
+                f"hc read {name} failed: {result.stderr.strip() or result.returncode}"
+                " (hc needs to run outside the sandbox)"
+            )
+        return result.stdout
+
+    def read_hint(self, name: str) -> str:
+        return f"hc read {name} (hc needs to run outside the sandbox)"
+
+    def send(self, name: str, text: str) -> None:
+        # From an agent's terminal hc marks a send as that agent's message; a shell
+        # would run the mark as part of the command.
+        result = self.run("env", "-u", "HC_TERMINAL_ID", "hc", "send", name, text)
+        if result.returncode != 0:
+            raise SideError(
+                result.stderr.strip() or f"hc send exited {result.returncode}"
+            )
+
+    def tell_argv(self, target: str, text: str) -> list[str]:
+        # From the side shell's terminal, hc marks the text as coming from it.
+        return ["hc", "send", target, text]
+
+    def attach_argv(self, address: str) -> list[str]:
+        return ["hc", "attach", address]
+
+    def attach_hint(self, address: str) -> str:
+        return shlex.join(self.attach_argv(address))
+
+    def attach_env(self, environ: Mapping[str, str]) -> dict[str, str | None]:
+        # A selector this process lacks is removed (None): one left over where the
+        # attach runs would pick another core. The runtime folder is only ever set.
+        env: dict[str, str | None] = {
+            name: environ.get(name) or None for name in CORE_VARS
+        }
+        if env.get("XDG_RUNTIME_DIR") is None:
+            env.pop("XDG_RUNTIME_DIR", None)
+        return env
+
+    def state_key(self) -> str | None:
+        # Terminal ids are the core's own: one folder for all of them, as always.
+        return None
+
+
+class HerdrViewer:
+    name = "herdr"
+
+    def __init__(self, host: Host, run: Runner):
+        # `herdr-app` shows the terminals of the Herdr core only.
+        if host.name != "herdr":
+            raise SideError(f"the herdr viewer needs the herdr host, not {host.name}")
+        self.host = host
+        self.run = run
+
+    def no_window(self) -> bool:
+        """No Herdr app window is open, as in a remote session: nothing can show a pane."""
+        result = self.run("herdr-app", "ls")
+        return result.returncode != 0 and "no Herdr window" in result.stderr
+
+    def no_window_note(self, address: str) -> str:
+        hint = self.host.attach_hint(address)
+        return f"No Herdr app window to show it in; attach it with: {hint}"
+
+    def find_pane(self, address: str) -> str | None:
+        result = self.run("herdr-app", "ls")
+        if result.returncode != 0:
+            return None
+        for space in json.loads(result.stdout)["spaces"]:
+            for tab in space["tabs"]:
+                for terminal in tab["terminals"]:
+                    if terminal.get("terminal") == address and terminal.get("pane"):
+                        return terminal["pane"]
+        return None
+
+    def focus(self, address: str) -> None:
+        self.run("herdr-app", "do", "pane.focus", "--terminal", address)
+
+    def show(self, address: str, place: Place) -> bool:
+        # The window learns about a new terminal a moment after the core starts it,
+        # so this is refused until then.
+        result = self.run(
+            "herdr-app", "do", "terminal.keep", "--terminal", address, "--place", place
+        )
+        return result.returncode == 0
+
+    def shell_env(self) -> Mapping[str, str]:
+        # `herdr-app` finds its window by itself.
+        return {}
