@@ -259,30 +259,71 @@ class TerminalChoiceTests(unittest.TestCase):
     def words(self, environ: dict[str, str], **settings) -> list[str]:
         return viewer(environ, **settings).terminal()[0]
 
-    def test_side_terminal_then_the_file_then_terminal_then_path(self):
-        path = self.on_path("kitty")
-        every = {**path, "SIDE_TERMINAL": "a", "TERMINAL": "c"}
+    def test_side_terminal_then_the_file_then_terminal(self):
+        every = {"SIDE_TERMINAL": "a", "TERMINAL": "c"}
         self.assertEqual(self.words(every, terminal="b"), ["a"])
-        without_side = {**path, "TERMINAL": "c"}
-        self.assertEqual(self.words(without_side, terminal="b"), ["b"])
-        self.assertEqual(self.words(without_side), ["c"])
-        self.assertEqual(self.words(path), ["kitty"])
+        self.assertEqual(self.words({"TERMINAL": "c"}, terminal="b"), ["b"])
+        self.assertEqual(self.words({"TERMINAL": "c"}), ["c"])
         # Set but empty is not set.
-        empty = {**path, "SIDE_TERMINAL": "", "TERMINAL": " "}
-        self.assertEqual(self.words(empty), ["kitty"])
+        empty = {"SIDE_TERMINAL": "", "TERMINAL": " "}
+        self.assertEqual(self.words(empty, terminal="b"), ["b"])
 
-    def test_the_presets_are_tried_in_order(self):
+    def test_nothing_set_is_no_terminal_even_with_some_on_path(self):
+        view = viewer(self.on_path("kitty", "ghostty", "i3-sensible-terminal"))
+        with self.assertRaisesRegex(terminal_backend.NoTerminal, "^no terminal set$"):
+            view.terminal()
         self.assertEqual(
-            self.words(self.on_path("i3-sensible-terminal")), ["i3-sensible-terminal"]
+            view.place_problem("window"),
+            backends.Problem("no terminal set", terminal_backend.HOW_TO_SET),
         )
-        self.assertEqual(self.words(self.on_path("ghostty")), ["ghostty"])
-        self.assertEqual(self.words(self.on_path("kitty")), ["kitty"])
+        self.assertEqual(
+            terminal_backend.HOW_TO_SET,
+            "Set one with `side config set terminal <program>`, the SIDE_TERMINAL or"
+            " TERMINAL variable, or the value detect.",
+        )
 
-    def test_none_found_says_how_to_name_one(self):
-        with self.assertRaisesRegex(
-            SideError, "no terminal program found.*SIDE_TERMINAL"
+    def test_detect_takes_the_terminal_that_shows_the_agents(self):
+        for environ, settings in (
+            ({"SIDE_TERMINAL": "detect"}, {}),
+            ({}, {"terminal": "detect"}),
+            ({"SIDE_TERMINAL": " detect "}, {"terminal": "other"}),
         ):
-            viewer({"PATH": str(self.bin)}).terminal()
+            with (
+                self.subTest(environ=environ, settings=settings),
+                mock.patch.dict(os.environ, {"HC_TERMINAL_ID": "t2", "SIDE_OWNER": ""}),
+                mock.patch.object(
+                    terminal_backend, "detect", return_value="ghostty"
+                ) as found,
+            ):
+                view = viewer(environ, **settings)
+                self.assertEqual(
+                    view.command("t9"), ["ghostty", "-e", "hc", "attach", "t9"]
+                )
+                self.assertEqual(view.opened("window"), "in a new Ghostty window")
+                # Looked for once, however often it is asked.
+                self.assertIsNone(view.place_problem("window"))
+                self.assertEqual(found.call_count, 1)
+                self.assertEqual(found.call_args.args[1], "t2")
+
+    def test_detect_that_finds_nothing_is_as_nothing_set_and_says_so(self):
+        with (
+            mock.patch.dict(os.environ, {"HC_TERMINAL_ID": "t2", "SIDE_OWNER": ""}),
+            mock.patch.object(terminal_backend, "detect", return_value=None),
+        ):
+            view = viewer({"SIDE_TERMINAL": "detect"}, terminal="kitty")
+            self.assertEqual(
+                view.place_problem("window"),
+                backends.Problem(
+                    "detect found no terminal that shows t2",
+                    terminal_backend.HOW_TO_SET,
+                ),
+            )
+
+    def test_terminal_detect_is_a_program_like_any_other(self):
+        # TERMINAL is read by other programs too: there `detect` is only a name.
+        with mock.patch.object(terminal_backend, "detect") as found:
+            self.assertEqual(self.words({"TERMINAL": "detect"}), ["detect"])
+        found.assert_not_called()
 
     def test_a_value_is_split_as_a_shell_would(self):
         environ = {"SIDE_TERMINAL": "ghostty --title='side shell' --x"}
@@ -324,9 +365,9 @@ class TerminalChoiceTests(unittest.TestCase):
         with self.assertRaisesRegex(SideError, "`terminal` in .* names no program"):
             viewer({}, terminal="''").terminal()
 
-    def test_a_preset_gets_dash_e(self):
+    def test_a_named_program_gets_dash_e(self):
         self.assertEqual(
-            viewer(self.on_path("ghostty")).command("t9"),
+            viewer({"TERMINAL": "ghostty"}).command("t9"),
             ["ghostty", "-e", "hc", "attach", "t9"],
         )
 
@@ -335,6 +376,163 @@ class TerminalChoiceTests(unittest.TestCase):
             viewer({"SIDE_TERMINAL": "kitty 'open"}).terminal()
         with self.assertRaisesRegex(SideError, "`terminal` in .*config.toml"):
             viewer({}, terminal="kitty 'open").terminal()
+
+
+class FakeProc:
+    """A /proc of made-up processes: each one's stat, command line, environment, name
+    and program file, as Linux gives them."""
+
+    def __init__(self, root: Path):
+        self.root = root
+
+    def add(
+        self,
+        pid: int,
+        parent: int,
+        argv: list[str],
+        tty: int = 0,
+        exe: str | None = None,
+        comm: str | None = None,
+        **env: str,
+    ) -> None:
+        folder = self.root / str(pid)
+        folder.mkdir()
+        name = comm or Path(argv[0]).name[:15]
+        (folder / "stat").write_text(
+            f"{pid} ({name}) S {parent} {pid} {pid} {tty} -1 0"
+        )
+        (folder / "cmdline").write_bytes(b"".join(a.encode() + b"\0" for a in argv))
+        (folder / "environ").write_bytes(
+            b"".join(f"{k}={v}".encode() + b"\0" for k, v in env.items())
+        )
+        (folder / "comm").write_text(name + "\n")
+        (folder / "exe").symlink_to(exe or argv[0])
+
+
+# What picks the core in `side`'s environment, and so in a client on the same one.
+CORE = {"HC_SESSION": "work", "XDG_RUNTIME_DIR": "/run/user/7"}
+GHOSTTY = "/nix/store/x-ghostty/bin/.ghostty-wrapped"
+PTS = 34817
+
+
+class DetectTests(unittest.TestCase):
+    """`detect` reads /proc: here a made-up one."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.proc = FakeProc(Path(tmp.name, "proc"))
+        self.proc.root.mkdir()
+        self.bin = Path(tmp.name, "bin")
+        self.bin.mkdir()
+        self.environ = {**CORE, "PATH": str(self.bin)}
+
+    def on_path(self, program: str) -> None:
+        (self.bin / program).write_text("#!/bin/sh\n")
+        (self.bin / program).chmod(0o755)
+
+    def ghostty_showing(self, *client: str, **env: str) -> None:
+        """Ghostty (no terminal of its own) runs a shell that runs `client`."""
+        self.proc.add(100, 1, [GHOSTTY], DISPLAY=":5")
+        self.proc.add(101, 100, ["-zsh"], tty=PTS)
+        self.proc.add(102, 101, list(client), tty=PTS, **{**CORE, **env})
+
+    def detect(self, terminal: str = "t2") -> str | None:
+        return terminal_backend.detect(
+            HerdrHost(done), terminal, self.environ, self.proc.root
+        )
+
+    def test_the_terminal_above_the_attach_command_by_its_plain_name(self):
+        self.ghostty_showing("hc", "attach", "t2")
+        self.on_path("ghostty")
+        self.assertEqual(self.detect(), "ghostty")
+
+    def test_not_on_path_it_is_the_program_file(self):
+        self.ghostty_showing("/opt/bin/hc", "attach", "t2")
+        self.assertEqual(self.detect(), GHOSTTY)
+
+    def test_one_started_from_another_terminal_is_still_found(self):
+        # Ghostty started from a shell in some terminal has that one's tty: not the
+        # attach command's, which is Ghostty's own.
+        self.proc.add(90, 1, ["/usr/bin/foot"], DISPLAY=":5")
+        self.proc.add(91, 90, ["zsh"], tty=PTS + 1)
+        self.proc.add(100, 91, [GHOSTTY], tty=PTS + 1, DISPLAY=":5")
+        self.proc.add(101, 100, ["zsh"], tty=PTS)
+        self.proc.add(102, 101, ["hc", "attach", "t2"], tty=PTS, **CORE)
+        self.assertEqual(self.detect(), GHOSTTY)
+
+    def test_another_terminal_or_a_bare_attach_is_not_taken(self):
+        self.ghostty_showing("hc", "attach", "t3")
+        self.assertIsNone(self.detect())
+        self.proc.add(200, 1, ["kitty"], DISPLAY=":5")
+        self.proc.add(201, 200, ["hc", "attach"], tty=PTS + 2, **CORE)
+        self.assertIsNone(self.detect())
+
+    def test_a_client_of_another_core_is_not_taken(self):
+        for env in ({"HC_SESSION": "other"}, {"XDG_RUNTIME_DIR": "/run/user/8"}):
+            with self.subTest(env):
+                for entry in list(self.proc.root.iterdir()):
+                    for file in entry.iterdir():
+                        file.unlink()
+                    entry.rmdir()
+                self.ghostty_showing("hc", "attach", "t2", **env)
+                self.assertIsNone(self.detect())
+
+    def test_a_multiplexer_or_a_remote_login_is_not_a_window(self):
+        for exe, comm in (
+            ("/usr/bin/tmux", "tmux: server"),
+            ("/usr/bin/screen", None),
+            ("/usr/bin/zellij", None),
+            ("/usr/sbin/sshd", None),
+            ("/usr/lib/sshd-session", None),
+            ("/usr/bin/mosh-server", None),
+        ):
+            with self.subTest(exe):
+                proc = FakeProc(Path(tempfile.mkdtemp(dir=self.proc.root.parent)))
+                proc.add(100, 1, [exe], comm=comm, DISPLAY=":5")
+                proc.add(101, 100, ["zsh"], tty=PTS)
+                proc.add(102, 101, ["hc", "attach", "t2"], tty=PTS, **CORE)
+                found = terminal_backend.detect(
+                    HerdrHost(done), "t2", self.environ, proc.root
+                )
+                self.assertIsNone(found)
+
+    def test_a_terminal_with_no_display_is_not_a_window(self):
+        self.proc.add(100, 1, [GHOSTTY], HOME="/h")
+        self.proc.add(101, 100, ["hc", "attach", "t2"], tty=PTS, **CORE)
+        self.assertIsNone(self.detect())
+        # WAYLAND_DISPLAY is a display too.
+        (self.proc.root / "100" / "environ").write_bytes(b"WAYLAND_DISPLAY=wl-0\0")
+        self.assertEqual(self.detect(), GHOSTTY)
+
+    def test_a_process_that_cannot_be_read_is_passed_over(self):
+        self.ghostty_showing("hc", "attach", "t2")
+        (self.proc.root / "101" / "stat").unlink()
+        self.assertIsNone(self.detect())
+
+    def test_only_this_users_processes_are_read(self):
+        self.ghostty_showing("hc", "attach", "t2")
+        mine = terminal_backend.own_process
+        with mock.patch.object(
+            terminal_backend,
+            "own_process",
+            lambda proc, pid: pid != 100 and mine(proc, pid),
+        ):
+            self.assertIsNone(self.detect())
+        with mock.patch.object(
+            terminal_backend,
+            "own_process",
+            lambda proc, pid: pid != 102 and mine(proc, pid),
+        ):
+            self.assertIsNone(self.detect())
+
+    def test_nothing_at_all_is_none(self):
+        self.assertIsNone(self.detect())
+        self.assertIsNone(
+            terminal_backend.detect(
+                HerdrHost(done), "t2", self.environ, Path("/nonexistent/proc")
+            )
+        )
 
 
 class ShowTests(unittest.TestCase):
@@ -730,10 +928,25 @@ class OpenTests(unittest.TestCase):
 
     def test_no_terminal_anywhere_says_how_to_name_one(self):
         del self.environ["SIDE_TERMINAL"]
-        _, _, code, out, _ = self.side(PATH="/nonexistent")
+        core, started, code, out, _ = self.side()
         self.assertEqual(code, 0)
-        self.assertIn("no terminal program found", out)
-        self.assertTrue(out.endswith("Attach it with:\nhc attach t9\n"), out)
+        self.assertEqual(core.started(), ["side-t2"])
+        self.assertEqual(started.calls, [])
+        self.assertEqual(
+            out,
+            "window not possible here (no terminal set).\n"
+            f"{terminal_backend.HOW_TO_SET}\n"
+            "side shell 1 (t9) started with no window. Attach it with:\n"
+            "hc attach t9\n",
+        )
+        # A flag demands a window: refused, and nothing starts.
+        core, started, code, out, err = self.side("--window")
+        self.assertEqual((code, core.started(), out), (1, [], ""))
+        self.assertEqual(
+            err,
+            "side: --window not possible here (no terminal set)."
+            f" {terminal_backend.HOW_TO_SET}\n",
+        )
 
     def test_fork_opens_a_window_and_takes_no_window(self):
         session = {"session_id": "s1", "cwd": self.environ["HOME"], "config_dir": "/c"}

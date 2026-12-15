@@ -97,6 +97,25 @@ def settings_from(table: Mapping[str, object], where: Path) -> Settings:
     return Settings(**found)  # type: ignore[arg-type]
 
 
+def terminal_setting(
+    settings: Settings, environ: Mapping[str, str] = os.environ
+) -> tuple[str | None, str]:
+    """The terminal program in effect, and where it is set: SIDE_TERMINAL, then
+    `terminal` in the file ("file"), then TERMINAL; else None and "default".
+
+    SIDE_TERMINAL wins over the file; TERMINAL does not, as other programs read it too.
+    Set but empty is not set.
+    """
+    for value, source in (
+        (environ.get("SIDE_TERMINAL"), "SIDE_TERMINAL"),
+        (settings.terminal, "file"),
+        (environ.get("TERMINAL"), "TERMINAL"),
+    ):
+        if value and value.strip():
+            return value, source
+    return None, "default"
+
+
 def load(environ: Mapping[str, str] = os.environ) -> Settings:
     """The settings in the file; the defaults when there is none.
 

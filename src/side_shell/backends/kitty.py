@@ -215,10 +215,10 @@ def core_mark(core: Mapping[str, str | None]) -> str:
     return hashlib.sha256(json.dumps(sorted(core.items())).encode()).hexdigest()[:16]
 
 
-def process_env(pid: object) -> dict[str, str] | None:
+def process_env(pid: object, proc: Path = Path("/proc")) -> dict[str, str] | None:
     """The environment a process started with; None where it cannot be read."""
     try:
-        raw = Path(f"/proc/{int(pid)}/environ").read_bytes()  # type: ignore[call-overload]
+        raw = (proc / str(int(pid)) / "environ").read_bytes()  # type: ignore[call-overload]
     except (OSError, TypeError, ValueError):
         return None
     pairs = (item.partition(b"=") for item in raw.split(b"\0") if item)
@@ -228,7 +228,9 @@ def process_env(pid: object) -> dict[str, str] | None:
     }
 
 
-def on_core(pid: object, core: Mapping[str, str | None]) -> bool:
+def on_core(
+    pid: object, core: Mapping[str, str | None], proc: Path = Path("/proc")
+) -> bool:
     """Whether the process would reach the same server; False when that cannot be known.
 
     A terminal's address (`t2`) is only good on its own server: a window attached to
@@ -236,7 +238,7 @@ def on_core(pid: object, core: Mapping[str, str | None]) -> bool:
     """
     if not core:
         return True
-    env = process_env(pid)
+    env = process_env(pid, proc)
     return env is not None and all(
         (env.get(name) or None) == value for name, value in core.items()
     )

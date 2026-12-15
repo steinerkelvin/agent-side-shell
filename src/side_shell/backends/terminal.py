@@ -7,29 +7,46 @@ control), so it is opened once, for a terminal `side` has just started, and neve
 found again: `find_pane` always says None. The command to attach by hand is printed
 every time.
 
-The terminal program is, in this order: SIDE_TERMINAL; `terminal` in the config file;
-TERMINAL; the first of PRESETS on PATH. A value is a command line, split as a shell
-would. `-e` and the attach command are added after it, unless it contains `{}`. Then
-each `{}` is replaced instead: a word that is `{}` by the attach command's words, a
-`{}` inside a word by the attach command quoted for a shell (`sh -c "exec {}"`).
+The terminal program is the first of these that is set: SIDE_TERMINAL; `terminal` in
+the config file; TERMINAL. `side` does not guess one: with none set, no window opens.
+A value is a command line, split as a shell would. `-e` and the attach command are
+added after it, unless it contains `{}`. Then each `{}` is replaced instead: a word
+that is `{}` by the attach command's words, a `{}` inside a word by the attach command
+quoted for a shell (`sh -c "exec {}"`).
+
+The value `detect` (in SIDE_TERMINAL or the config file) looks for the terminal the
+person sees the agent in: a process of this user's that runs the Host's attach command
+for the agent's terminal on the same server, and the terminal emulator it runs under
+(see `detect`). Linux only: it reads /proc.
 """
 
 from collections.abc import Mapping
 import os
-from pathlib import PurePath
+from pathlib import Path, PurePath
 import shlex
 import shutil
 import subprocess
 
 from side_shell import config
 from side_shell.backends import Host, Place, Problem, Runner, SideError, has_display
+from side_shell.backends.kitty import on_core, process_env, same_command, server_of
 
-# Tried in this order when nothing names a terminal. Each takes `-e command args...`:
-# kitty and Ghostty were run that way; i3-sensible-terminal passes it to the terminal
-# it picks.
-PRESETS = ("kitty", "ghostty", "i3-sensible-terminal")
 # The word in a terminal's command line that the attach command replaces.
 PLACEHOLDER = "{}"
+# The value that asks `side` to find the terminal instead of naming one.
+DETECT = "detect"
+# What to tell a person who has named no terminal.
+HOW_TO_SET = (
+    "Set one with `side config set terminal <program>`, the SIDE_TERMINAL or TERMINAL"
+    " variable, or the value detect."
+)
+# Programs that run a terminal of their own without being a window on a display: an
+# attach command under one of these is not shown by a terminal `side` can start.
+NOT_WINDOWS = frozenset(
+    {"tmux", "screen", "zellij", "sshd", "sshd-session", "mosh-server"}
+)
+# How far up from the attach command a terminal emulator is looked for.
+MAX_PARENTS = 64
 # How long a new terminal has to fail before it counts as started.
 START_SECONDS = 0.5
 # What a side shell passes on to a `side` typed in it, so that it opens its windows on
@@ -46,13 +63,136 @@ DISPLAY_NAMES = {
 }
 
 
-def display_name(program: str) -> str:
-    """The terminal program as a person names it: "Ghostty", from `/nix/.../ghostty`."""
+def unwrapped(program: str) -> str:
+    """The program's own name: Nix wraps a program as `.name-wrapped`."""
     name = PurePath(program).name
-    # Nix wraps a program as `.name-wrapped`.
     if name.startswith(".") and name.endswith("-wrapped"):
         name = name[1 : -len("-wrapped")]
+    return name
+
+
+def display_name(program: str) -> str:
+    """The terminal program as a person names it: "Ghostty", from `/nix/.../ghostty`."""
+    name = unwrapped(program)
     return DISPLAY_NAMES.get(name, name)
+
+
+class NoTerminal(SideError):
+    """No terminal program is named, or `detect` found none: the person can set one."""
+
+
+# Reading /proc. Only this user's processes are read; a read that fails passes the
+# process over.
+
+
+def own_process(proc: Path, pid: int) -> bool:
+    try:
+        return (proc / str(pid)).stat().st_uid == os.getuid()
+    except OSError:
+        return False
+
+
+def parent_and_tty(proc: Path, pid: int) -> tuple[int, int] | None:
+    """The process's parent and controlling terminal (0 for none), from its stat."""
+    try:
+        fields = (proc / str(pid) / "stat").read_text().rpartition(")")[2].split()
+        return int(fields[1]), int(fields[4])
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def command_line(proc: Path, pid: int) -> list[str]:
+    try:
+        raw = (proc / str(pid) / "cmdline").read_bytes()
+    except OSError:
+        return []
+    return [part.decode(errors="replace") for part in raw.split(b"\0")[:-1]]
+
+
+def attach_clients(
+    host: Host, terminal: str, environ: Mapping[str, str], proc: Path
+) -> list[int]:
+    """This user's processes that run the Host's attach command for the terminal, on
+    the same server: what kitty's viewer takes as a window that shows it."""
+    argv = host.attach_argv(terminal)
+    core = server_of(host, environ)
+    try:
+        pids = sorted(
+            int(entry.name) for entry in proc.iterdir() if entry.name.isdigit()
+        )
+    except OSError:
+        return []
+    return [
+        pid
+        for pid in pids
+        if pid != os.getpid()
+        and own_process(proc, pid)
+        and same_command(command_line(proc, pid), argv)
+        and on_core(pid, core, proc)
+    ]
+
+
+def emulator_of(client: int, proc: Path) -> int | None:
+    """The terminal emulator a process runs under: the first process above it whose
+    controlling terminal is not the process's own (an emulator has none, or the one it
+    was started from). None when the walk cannot be made."""
+    found = parent_and_tty(proc, client)
+    if found is None:
+        return None
+    pid, tty = client, found[1]
+    for _ in range(MAX_PARENTS):
+        step = parent_and_tty(proc, pid)
+        if step is None or step[0] <= 1 or not own_process(proc, step[0]):
+            return None
+        pid = step[0]
+        above = parent_and_tty(proc, pid)
+        if above is None:
+            return None
+        if above[1] != tty:
+            return pid
+    return None
+
+
+def runnable(pid: int, proc: Path, search: str) -> str | None:
+    """The emulator as a program to start: its own name when PATH has it (a wrapped
+    one's plain name), else the file it runs. None for one that is not a window on a
+    display: a multiplexer, a remote login, or a process with no display in its
+    environment."""
+    try:
+        program = os.readlink(proc / str(pid) / "exe")
+    except OSError:
+        program = (command_line(proc, pid) or [""])[0]
+    if not program:
+        return None
+    try:
+        comm = (proc / str(pid) / "comm").read_text().strip()
+    except OSError:
+        comm = ""
+    name = unwrapped(program)
+    if name in NOT_WINDOWS or comm.partition(":")[0] in NOT_WINDOWS:
+        return None
+    env = process_env(pid, proc)
+    if env is None or not (env.get("DISPLAY") or env.get("WAYLAND_DISPLAY")):
+        return None
+    return name if shutil.which(name, path=search) else program
+
+
+def detect(
+    host: Host, terminal: str, environ: Mapping[str, str], proc: Path = Path("/proc")
+) -> str | None:
+    """The terminal program that shows the terminal, found through its attach command;
+    None when none is found.
+
+    One step only: a client that runs the attach command for this terminal on the same
+    server, and the emulator above it. A client that names no terminal (a bare
+    `hc attach`) is not looked at.
+    """
+    search = environ.get("PATH", os.defpath)
+    for client in attach_clients(host, terminal, environ, proc):
+        emulator = emulator_of(client, proc)
+        if emulator is not None and (program := runnable(emulator, proc, search)):
+            return program
+    return None
 
 
 class TerminalViewer:
@@ -83,6 +223,8 @@ class TerminalViewer:
         self.run = run
         self.environ = os.environ if environ is None else environ
         self.settings = settings
+        # The terminal, once found: `detect` looks through every process.
+        self.found: tuple[list[str], str] | SideError | None = None
 
     def config(self) -> config.Settings:
         # Read when first needed: picking this Viewer must not fail on the file.
@@ -91,31 +233,41 @@ class TerminalViewer:
         return self.settings
 
     def terminal(self) -> tuple[list[str], str]:
-        """The terminal's command line, and where it was named; SideError if nowhere."""
-        named = (
-            (self.environ.get("SIDE_TERMINAL"), "SIDE_TERMINAL"),
-            (self.config().terminal, f"`terminal` in {config.path(self.environ)}"),
-            (self.environ.get("TERMINAL"), "TERMINAL"),
-        )
-        for value, source in named:
-            if not value or not value.strip():
-                continue
+        """The terminal's command line, and where it was named.
+
+        NoTerminal when none is named or `detect` finds none; SideError when the value
+        cannot be used. Worked out once.
+        """
+        if self.found is None:
             try:
-                words = shlex.split(value)
-            except ValueError as error:
-                raise SideError(f"{source} does not parse: {error}") from error
-            # The first word must be the terminal: not empty ('""'), not the attach command.
-            if not words or words[0] in ("", PLACEHOLDER):
-                raise SideError(f"{source} names no program: {value!r}")
-            return words, source
-        search = self.environ.get("PATH", os.defpath)
-        for program in PRESETS:
-            if shutil.which(program, path=search):
-                return [program], "PATH"
-        raise SideError(
-            f"no terminal program found (looked for {', '.join(PRESETS)}): set "
-            f"SIDE_TERMINAL, or `terminal` in {config.path(self.environ)}"
+                self.found = self.find_terminal()
+            except SideError as error:
+                self.found = error
+        if isinstance(self.found, SideError):
+            raise self.found
+        return self.found
+
+    def find_terminal(self) -> tuple[list[str], str]:
+        value, source = config.terminal_setting(self.config(), self.environ)
+        if value is None:
+            raise NoTerminal("no terminal set")
+        where = {"file": f"`terminal` in {config.path(self.environ)}"}.get(
+            source, source
         )
+        if value.strip() == DETECT and source != "TERMINAL":
+            agent = self.host.agent_terminal()
+            program = detect(self.host, agent, self.environ)
+            if program is None:
+                raise NoTerminal(f"detect found no terminal that shows {agent}")
+            return [program], f"{where} = {DETECT}"
+        try:
+            words = shlex.split(value)
+        except ValueError as error:
+            raise SideError(f"{where} does not parse: {error}") from error
+        # The first word must be the terminal: not empty ('""'), not the attach command.
+        if not words or words[0] in ("", PLACEHOLDER):
+            raise SideError(f"{where} names no program: {value!r}")
+        return words, where
 
     def command(self, address: str) -> list[str]:
         """The command line that opens a window attached to the terminal."""
@@ -156,6 +308,8 @@ class TerminalViewer:
         """A window needs a terminal program that `side` can run."""
         try:
             self.terminal()
+        except NoTerminal as error:
+            return Problem(str(error), HOW_TO_SET)
         except SideError as error:
             return Problem(str(error))
         return None
