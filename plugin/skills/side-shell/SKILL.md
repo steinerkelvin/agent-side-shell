@@ -53,6 +53,7 @@ Read the output before you answer about a command: the prompt lines carry only i
 | `is already running (...). side did not open a window for it this time.` | Normal under a plain terminal window, where `side` cannot tell whether a window still shows the shell. The line names how to see it. |
 | `window not possible here (no terminal set).` | No terminal program is configured for new windows. See "Setting it up". |
 | `detect found no ... running; a bare hc does not say which terminal it shows` | `terminal = "detect"` only works when the user's terminal was started as `hc attach <terminal>`. Opened with a bare `hc`, it cannot be detected: name the program instead. |
+| `side: this terminal is not one side can work in.` | The agent was not started under Herdr, tmux or kitty with remote control, so there is nowhere to put a shell. Nothing was started. The user restarts the agent in one of those; a plain terminal alone is not enough. |
 | `side: unknown option --bottom. Places are ...` | Not a flag. The places are `--right`, `--down`, `--tab`, `--window`. |
 
 When one of these puzzles the user, explain it from this table and from `side config`. Do not go
