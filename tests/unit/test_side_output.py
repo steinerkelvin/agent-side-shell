@@ -280,10 +280,10 @@ class CommandTests(unittest.TestCase):
         fake = FakeHc({"side-t2": ""})
         code, text = self.side(fake, "tell")
         self.assertEqual(code, 0)
-        sent = [call for call in fake.calls if call[:2] == ("hc", "send")]
+        sent = [call for call in fake.calls if call[3:4] == ("hc-send",)]
         self.assertEqual(len(sent), 1)
-        self.assertEqual(sent[0][2], "t2")
-        message = sent[0][3]
+        self.assertEqual(sent[0][4], "t2")
+        message = sent[0][5]
         self.assertIn("with `tell`: exit=0 dur=412.3s cwd=/x cmd=make", message)
         self.assertIn("compiling\n", message)
         self.assertTrue(message.endswith("built"))
@@ -297,7 +297,7 @@ class CommandTests(unittest.TestCase):
         fake = FakeHc({"side-t2": ""})
         self.side(fake, "tell", "--note", "check the warnings")
         self.side(fake, "tell", "--only-note", "commit")
-        with_note, only = [call[3] for call in fake.calls if call[:2] == ("hc", "send")]
+        with_note, only = [call[5] for call in fake.calls if call[3:4] == ("hc-send",)]
         self.assertIn("cmd=make\nNote: check the warnings\n", with_note)
         self.assertTrue(with_note.endswith("built"))
         self.assertEqual(only, "Said from the side shell with `tell`: commit")
@@ -307,7 +307,7 @@ class CommandTests(unittest.TestCase):
         words = "--not an option\n" + "long " * 100 + "\nlast line"
         code, _ = self.side(fake, "tell", f"--only-note={words}")
         self.assertEqual(code, 0)
-        sent = [call[3] for call in fake.calls if call[:2] == ("hc", "send")]
+        sent = [call[5] for call in fake.calls if call[3:4] == ("hc-send",)]
         self.assertEqual(sent, [f"Said from the side shell with `tell`: {words}"])
 
     def test_tell_after_a_noted_failure_sends_only_its_output(self):
@@ -380,7 +380,7 @@ class CommandTests(unittest.TestCase):
         self.assertNotIn("Sent to the agent", text)
 
     def sent(self, fake: FakeHc) -> list[str]:
-        return [call[3] for call in fake.calls if call[:2] == ("hc", "send")]
+        return [call[5] for call in fake.calls if call[3:4] == ("hc-send",)]
 
     def test_a_failed_command_is_sent_to_the_agent(self):
         fake = FakeHc({"side-t2": ""})

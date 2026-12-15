@@ -645,9 +645,12 @@ tried was not tried.
     name (`node`, a version number) as unknown. When the Host cannot tell, or takes more than
     two seconds, text is typed as before. An agent started inside a side shell is one such
     case: the Host sees only that shell's recorder, so nothing can be told and text is typed.
-  - On Herdr, `hc send` holds a message while the agent's input box has a draft. The check is
-    made once, before the send starts. If you quit Claude during that hold, the held text can
-    still be typed at the shell afterwards; `side` cannot recall it.
+  - On Herdr, `hc send` holds a message while the agent's input box has a draft. If you quit
+    Claude during that hold, the message is not typed at the shell left behind: `side` sends
+    with `hc send --if`, which types only while the terminal still has an agent's status. The
+    side shell then says the message was not delivered, and a failed command stays in the
+    digest for the next prompt. This relies on Herdr reporting a status for the agent,
+    as it does for Claude Code. A program it reports none for is sent to without that guard.
   - `side digest` compares the session id the prompt hook reports with the one recorded for the
     terminal. When they differ, the digest starts with one line saying a new session began in this
     terminal and that what follows was recorded before its first prompt, with the first eight

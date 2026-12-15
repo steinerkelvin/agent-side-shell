@@ -1900,9 +1900,8 @@ def tell(
         )
         return 0
     if result.returncode != 0:
-        command = " ".join(argv[:2])
         raise SideError(
-            result.stderr.strip() or f"{command} exited {result.returncode}"
+            result.stderr.strip() or f"the send to the agent exited {result.returncode}"
         )
     print(f"Sent to the agent in {terminal}: {what[:80]}")
     return 0

@@ -167,7 +167,7 @@ class FakeHerdrCore:
         return done()
 
     def sent(self) -> list[str]:
-        return [call[3] for call in self.calls if call[:2] == ("hc", "send")]
+        return [call[5] for call in self.calls if call[3:4] == ("hc-send",)]
 
 
 class HostTests(unittest.TestCase):

@@ -31,6 +31,28 @@ NO_TERMINAL = (
 )
 
 
+# A message for the agent, typed only while an agent is there to read it. hc holds a
+# send while the agent's input box has a draft, and checks `--if` when the hold ends:
+# if the agent quit meanwhile, the terminal has no status and nothing is typed into
+# the shell left behind. An agent is idle or working, and may change between tries.
+# hc exits 10 when the status does not match. A program hc reports no status for is
+# sent to as before, since the guard would refuse it always; so is an hc without `--if`.
+GUARDED_NAME = "hc-send"
+GUARDED_SEND = """case $(hc get "$1" --json 2>/dev/null) in
+  ''|*'"status":null'*) exec hc send "$1" "$2" ;;
+esac
+for status in idle working idle; do
+  err=$(hc send --if "$status" "$1" "$2" 2>&1 >/dev/null) && exit 0
+  code=$?
+  case $err in *'"usage"'*) exec hc send "$1" "$2" ;; esac
+  [ $code -eq 10 ] || break
+done
+[ $code -eq 10 ] && err="not typed, no agent is ready for it in $1 ($err)"
+printf '%s\\n' "$err" >&2
+exit $code
+"""
+
+
 class HerdrHost:
     name = "herdr"
     # hc holds a message back while the agent's input box has an unfinished draft.
@@ -136,7 +158,7 @@ class HerdrHost:
 
     def tell_argv(self, target: str, text: str) -> list[str]:
         # From the side shell's terminal, hc marks the text as coming from it.
-        return ["hc", "send", target, text]
+        return ["sh", "-c", GUARDED_SEND, GUARDED_NAME, target, text]
 
     def attach_argv(self, address: str) -> list[str]:
         return ["hc", "attach", address]
