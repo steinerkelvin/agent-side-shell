@@ -22,7 +22,7 @@ import shutil
 import subprocess
 
 from side_shell import config
-from side_shell.backends import Host, Place, Runner, SideError, has_display
+from side_shell.backends import Host, Place, Problem, Runner, SideError, has_display
 
 # Tried in this order when nothing names a terminal. Each takes `-e command args...`:
 # kitty and Ghostty were run that way; i3-sensible-terminal passes it to the terminal
@@ -35,12 +35,32 @@ START_SECONDS = 0.5
 # What a side shell passes on to a `side` typed in it, so that it opens its windows on
 # the same display with the same terminal (a Herdr terminal has the core's environment).
 SHELL_VARS = ("DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "SIDE_TERMINAL")
+# How the line about a new window names a terminal whose program name is not its name.
+DISPLAY_NAMES = {
+    "ghostty": "Ghostty",
+    "alacritty": "Alacritty",
+    "wezterm": "WezTerm",
+    "konsole": "Konsole",
+    "gnome-terminal": "GNOME Terminal",
+    "xfce4-terminal": "Xfce Terminal",
+}
+
+
+def display_name(program: str) -> str:
+    """The terminal program as a person names it: "Ghostty", from `/nix/.../ghostty`."""
+    name = PurePath(program).name
+    # Nix wraps a program as `.name-wrapped`.
+    if name.startswith(".") and name.endswith("-wrapped"):
+        name = name[1 : -len("-wrapped")]
+    return DISPLAY_NAMES.get(name, name)
 
 
 class TerminalViewer:
     name = "terminal"
-    # Every place is a new OS window here: there is nothing else it can open.
-    places: tuple[Place, ...] = ("right", "tab", "window")
+    title = "a plain terminal window"
+    # A new OS window is all it can open: a plain terminal has no pane or tab `side`
+    # can reach.
+    places: tuple[Place, ...] = ("window",)
     # It cannot be asked what its windows show (see the module's docstring).
     finds_views = False
 
@@ -63,21 +83,12 @@ class TerminalViewer:
         self.run = run
         self.environ = os.environ if environ is None else environ
         self.settings = settings
-        # This call's --window (True) or --no-window (False); None follows the config.
-        self.wanted: bool | None = None
 
     def config(self) -> config.Settings:
         # Read when first needed: picking this Viewer must not fail on the file.
         if self.settings is None:
             self.settings = config.load(self.environ)
         return self.settings
-
-    def want_window(self, wanted: bool) -> None:
-        """--window or --no-window for this call, over the config file's open_window."""
-        self.wanted = wanted
-
-    def opens(self) -> bool:
-        return self.config().open_window if self.wanted is None else self.wanted
 
     def terminal(self) -> tuple[list[str], str]:
         """The terminal's command line, and where it was named; SideError if nowhere."""
@@ -132,25 +143,29 @@ class TerminalViewer:
                 env[name] = value
         return env
 
-    def attach_line(self, address: str) -> str:
-        return f"Attach it with: {self.host.attach_hint(address)}"
-
     # Viewer
 
     def no_window(self) -> bool:
-        """No display, or no window wanted (open_window = false, or --no-window)."""
-        return not has_display(self.environ) or not self.opens()
+        """No display: as in an ssh or mosh session without one."""
+        return not has_display(self.environ)
 
-    def no_window_note(self, address: str) -> str:
-        if not has_display(self.environ):
-            why = "No display to open a terminal window on"
-        elif self.wanted is False:
-            why = "No window opened (--no-window)"
-        else:
-            why = (
-                f"No window opened (open_window = false in {config.path(self.environ)})"
-            )
-        return f"{why}.\n{self.attach_line(address)}"
+    def no_window_note(self) -> str:
+        return "No display to open a terminal window on."
+
+    def place_problem(self, place: Place) -> Problem | None:
+        """A window needs a terminal program that `side` can run."""
+        try:
+            self.terminal()
+        except SideError as error:
+            return Problem(str(error))
+        return None
+
+    def opened(self, place: Place) -> str:
+        try:
+            words, _ = self.terminal()
+        except SideError:
+            return "in a new terminal window"
+        return f"in a new {display_name(words[0])} window"
 
     def find_pane(self, address: str) -> str | None:
         return None

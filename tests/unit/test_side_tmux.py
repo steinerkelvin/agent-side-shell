@@ -11,7 +11,7 @@ import time
 import unittest
 from unittest import mock
 
-from side_shell import backends, cli
+from side_shell import backends, cli, config
 from side_shell.backends import SideError
 from side_shell.backends.herdr import HerdrHost
 from side_shell.backends.tmux import TmuxHost, TmuxViewer, literal
@@ -186,6 +186,13 @@ class StartTests(unittest.TestCase):
             ("tmux", "set-option", "-p", "-t", "%7", "@side_name", "side-%1"),
         )
 
+    def test_down_is_a_split_below_the_agents_pane(self):
+        tmux = FakeTmux()
+        TmuxHost(tmux).start("x", ["sh"], parent="%1", cwd="/w", place="down")
+        self.assertEqual(
+            tmux.calls[0][:6], ("tmux", "split-window", "-v", "-d", "-t", "%1")
+        )
+
     def test_a_tab_is_a_new_window_after_the_agents_and_not_selected(self):
         tmux = FakeTmux()
         TmuxHost(tmux).start("x", ["sh"], parent="%1", cwd="/w", place="tab")
@@ -346,8 +353,17 @@ class ViewerTests(unittest.TestCase):
         self.assertFalse(self.viewer(FakeTmux()).no_window())
         down = self.viewer(FakeTmux(fail={"display-message"}))
         self.assertTrue(down.no_window())
-        self.assertIn("tmux attach-session", down.no_window_note("%4"))
+        self.assertEqual(down.no_window_note(), "tmux did not answer.")
         self.assertEqual(down.shell_env(), {})
+
+    def test_places_and_the_words_for_them(self):
+        view = self.viewer(FakeTmux())
+        self.assertEqual(view.places, ("right", "down", "tab"))
+        self.assertEqual(view.opened("right"), "to the right in tmux")
+        self.assertEqual(view.opened("down"), "below in tmux")
+        # What --tab opens is a tmux window.
+        self.assertEqual(view.opened("tab"), "in a new window in tmux")
+        self.assertIsNone(view.place_problem("down"))
 
 
 class DigestOnlyTests(unittest.TestCase):
@@ -592,12 +608,44 @@ class OpenAndForkTests(unittest.TestCase):
         return started
 
     def test_a_shell_opens_in_the_wanted_place_and_is_focused(self):
-        for place, verb in (("right", "split-window"), ("tab", "new-window")):
+        for place, verb, words in (
+            ("right", ("split-window", "-h"), "to the right in tmux"),
+            ("down", ("split-window", "-v"), "below in tmux"),
+            ("tab", ("new-window", "-d"), "in a new window in tmux"),
+            (None, ("split-window", "-h"), "to the right in tmux"),
+        ):
             with self.subTest(place):
                 tmux = FakeTmux([("%1", "0", "", "/w")])
                 started = self.opening(tmux, place=place)
-                self.assertEqual([call[1] for call in started], [verb])
+                self.assertEqual([call[1:3] for call in started], [verb])
                 self.assertEqual(tmux.verbs().count("select-window"), 1)
+                self.assertEqual(self.printed, f"side shell 1 (%7) opened {words}.\n")
+
+    def test_window_is_refused_before_anything_starts(self):
+        tmux = FakeTmux([("%1", "0", "", "/w")])
+        with self.assertRaisesRegex(
+            SideError,
+            r"^--window not possible here \(tmux cannot open a new OS window\)$",
+        ):
+            self.opening(tmux, place="window")
+        self.assertNotIn("split-window", tmux.verbs())
+
+    def test_preferred_place_is_tried_first_and_window_said_to_be_skipped(self):
+        tmux = FakeTmux([("%1", "0", "", "/w")])
+        settings = config.Settings(preferred_place=("window", "down"))
+        with mock.patch.object(cli.config, "load", lambda *_: settings):
+            started = self.opening(tmux)
+        self.assertEqual([call[1:3] for call in started], [("split-window", "-v")])
+        self.assertEqual(
+            self.printed,
+            "window not possible here (tmux cannot open a new OS window).\n"
+            "side shell 1 (%7) opened below in tmux.\n",
+        )
+
+    def test_no_window_is_accepted_and_only_takes_window_out(self):
+        tmux = FakeTmux([("%1", "0", "", "/w")])
+        started = self.opening(tmux, no_window=True)
+        self.assertEqual([call[1:3] for call in started], [("split-window", "-h")])
 
     def test_a_shell_that_is_open_is_only_focused_and_push_says_it_came_late(self):
         tmux = FakeTmux(self.listing())
@@ -657,12 +705,12 @@ class OpenAndForkTests(unittest.TestCase):
 
     def test_main_reads_push_beside_tab_and_a_shell_number(self):
         for args, choice, expected in (
-            (["--push"], None, dict(new=False, place="right", push=True)),
+            (["--push"], None, dict(new=False, place=None, push=True)),
             (["new", "--push", "--tab"], None, dict(new=True, place="tab", push=True)),
-            (["2", "--push"], 2, dict(new=False, place="right", push=True)),
-            (["2"], 2, dict(new=False, place="right", push=False)),
+            (["2", "--push", "--down"], 2, dict(new=False, place="down", push=True)),
+            (["2"], 2, dict(new=False, place=None, push=False)),
         ):
-            expected["window"] = None
+            expected["no_window"] = False
             with self.subTest(args):
                 with (
                     mock.patch("sys.argv", ["side", *args]),

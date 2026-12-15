@@ -22,12 +22,39 @@ class SideError(Exception):
 
 
 Runner = Callable[..., subprocess.CompletedProcess[str]]
-# Where a new view of a terminal goes: beside the focused one, in a tab of its own, or
-# in an OS window of its own (kitty, and a plain terminal window, where it is the only
-# place).
-Place = Literal["right", "tab", "window"]
-# What every Viewer can do; one that can do more names its own.
-PLACES: tuple[Place, ...] = ("right", "tab")
+# Where a new view of a terminal goes: split to the right of the focused one, split
+# below it, in a tab of its own (a window, in tmux), or in an OS window of its own.
+Place = Literal["right", "down", "tab", "window"]
+# Every place, in the order `side` tries them when no flag names one.
+PLACES: tuple[Place, ...] = ("right", "down", "tab", "window")
+# What a Viewer that shows terminals in panes and tabs of a window already open can do.
+PANE_PLACES: tuple[Place, ...] = ("right", "down", "tab")
+# How a line about a new view says where it went.
+PLACE_WORDS: dict[Place, str] = {
+    "right": "to the right",
+    "down": "below",
+    "tab": "in a new tab",
+    "window": "in a new window",
+}
+# What a place is, for a line saying that a Viewer cannot open one.
+PLACE_NOUNS: dict[Place, str] = {
+    "right": "a split to the right",
+    "down": "a split below",
+    "tab": "a new tab",
+    "window": "a new OS window",
+}
+
+
+@dataclass(frozen=True)
+class Problem:
+    """Why a Viewer cannot open a place it knows how to open, at this moment.
+
+    `reason` is short, for "down not possible here (<reason>)."; `hint`, when there is
+    one, is a line saying how to make it possible.
+    """
+
+    reason: str
+    hint: str | None = None
 
 
 def run(*argv: str, timeout: float | None = None) -> subprocess.CompletedProcess[str]:
@@ -161,21 +188,30 @@ class Viewer(Protocol):
     """Shows a Host's terminals.
 
     A Viewer that cannot be asked what its windows show (a plain terminal window) also
-    has `finds_views = False`, `attach_line(address)` and `want_window(bool)`: `side`
-    then opens a view only for a terminal it has just started, and prints the command
-    to attach it every time.
+    has `finds_views = False`: `side` then opens a view only for a terminal it has just
+    started, and says how to attach it when it opens none.
     """
 
     name: str
-    # Where `show` can put a new view.
+    # What a line about a view calls this Viewer: "the Herdr app", "tmux".
+    title: str
+    # Every place `show` can ever put a new view; the others it never can.
     places: tuple[Place, ...]
 
     def no_window(self) -> bool:
         """True when there is no window at all to show a terminal in."""
         ...
 
-    def no_window_note(self, address: str) -> str:
-        """What to tell the person instead, then."""
+    def no_window_note(self) -> str:
+        """Why no view can be opened then, as one sentence."""
+        ...
+
+    def place_problem(self, place: Place) -> Problem | None:
+        """Why one of `places` cannot be opened now (kitty's layout); None when it can."""
+        ...
+
+    def opened(self, place: Place) -> str:
+        """Where a new view in that place is, after "opened": "to the right in tmux"."""
         ...
 
     def find_pane(self, address: str) -> str | None:

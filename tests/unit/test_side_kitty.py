@@ -316,7 +316,9 @@ class ShowTests(unittest.TestCase):
     def test_splits_not_enabled_says_which_setting_to_add(self):
         view, kitty = viewer(Kitty(done(listing([], layout="tall", enabled=("tall",)))))
         with self.assertRaisesRegex(
-            SideError, r"add `enabled_layouts splits,\*`.*side --tab"
+            SideError,
+            r"^right not possible here \(kitty has no splits layout enabled\)\. "
+            r"To split, add `enabled_layouts splits,\*` to kitty\.conf\.$",
         ):
             view.show("t9", "right")
         self.assertEqual(kitty.sent("launch"), [])
@@ -324,9 +326,37 @@ class ShowTests(unittest.TestCase):
     def test_splits_enabled_but_not_current_says_how_to_switch(self):
         ls = listing([], layout="tall", enabled=("tall", "splits"))
         view, kitty = viewer(Kitty(done(ls)))
-        with self.assertRaisesRegex(SideError, "tall layout.*goto-layout splits"):
-            view.show("t9", "right")
+        for place in ("right", "down"):
+            with self.assertRaisesRegex(
+                SideError,
+                rf"^{place} not possible here \(kitty layout tall\)\. To split, run: "
+                f"kitty @ --to {SOCKET} goto-layout splits$",
+            ):
+                view.show("t9", place)  # type: ignore[arg-type]
         self.assertEqual(kitty.sent("launch"), [])
+
+    def test_the_layout_is_a_problem_for_a_split_only_and_never_switched(self):
+        ls = listing([], layout="tall", enabled=("tall", "splits"))
+        view, kitty = viewer(Kitty(done(ls)))
+        for place in ("right", "down"):
+            problem = view.place_problem(place)  # type: ignore[arg-type]
+            assert problem is not None
+            self.assertEqual(problem.reason, "kitty layout tall")
+            self.assertEqual(
+                problem.hint, f"To split, run: kitty @ --to {SOCKET} goto-layout splits"
+            )
+        self.assertIsNone(view.place_problem("tab"))
+        self.assertIsNone(view.place_problem("window"))
+        self.assertFalse([c for c in kitty.calls if "goto-layout" in c])
+        splits = viewer(Kitty(done(listing([]))))[0]
+        self.assertIsNone(splits.place_problem("down"))
+
+    def test_down_splits_below(self):
+        view, kitty = viewer()
+        self.assertTrue(view.show("t9", "down"))
+        (launch,) = kitty.sent("launch")
+        self.assertIn("--location=hsplit", launch)
+        self.assertEqual(view.opened("down"), "below in kitty")
 
     def test_remote_control_refused_says_which_setting_to_change(self):
         refused = done("", 1, "Error: Remote control is disabled\n")
@@ -362,10 +392,9 @@ class WindowTests(unittest.TestCase):
         # kitty answered, and refused: there is a window; `show` says what to change.
         self.assertFalse(viewer(Kitty(done("", 1, "Error: disabled\n")))[0].no_window())
 
-    def test_the_note_gives_the_command_to_attach_by_hand(self):
-        note = viewer()[0].no_window_note("t9")
-        self.assertIn(SOCKET, note)
-        self.assertTrue(note.endswith("Attach it with: hc attach t9"), note)
+    def test_the_note_names_the_socket(self):
+        note = viewer()[0].no_window_note()
+        self.assertEqual(note, f"kitty is not answering on {SOCKET}.")
 
 
 class Herdr:

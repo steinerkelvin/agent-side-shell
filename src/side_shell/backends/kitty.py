@@ -3,8 +3,9 @@
 An agent in a plain kitty window gets its side shell as another kitty window, as tmux
 gives one as another pane: kitty is then both the Host and the Viewer. A window is
 visible the moment it exists, so the Host puts it where it is wanted when it starts it
-(a split to the right of the agent's window, a tab, or an OS window of its own) and the
-Viewer only reports whether it is there and moves the focus to it.
+(a split to the right of the agent's window or below it, a tab, or an OS window of its
+own) and the Viewer only reports whether it is there and moves the focus to it. A split
+needs the splits layout in that tab; `side` never switches the layout itself.
 
 kitty also shows the terminals of a Host with an attach command (`hc attach <address>`
 for Herdr) by running that command in a new kitty window. A window opened for a
@@ -39,9 +40,11 @@ import subprocess
 import time
 
 from side_shell.backends import (
+    PLACE_WORDS,
     Capabilities,
     Host,
     Place,
+    Problem,
     Runner,
     SideError,
     Terminal,
@@ -291,23 +294,47 @@ def front(window: dict) -> tuple[tuple[str, ...], str | None]:
     return tuple(first["cmdline"]), first.get("cwd")
 
 
-def require_splits(tab: dict | None) -> None:
-    """A split to the right only happens in the splits layout; else SideError."""
+# Where `launch` puts a split: vsplit is side by side, hsplit one above the other.
+LOCATIONS: dict[Place, str] = {
+    "right": "--location=vsplit",
+    "down": "--location=hsplit",
+}
+
+
+def layout_problem(tab: dict | None, socket: str, match: str = "") -> Problem | None:
+    """Why kitty cannot split a window of the tab now; None when it can.
+
+    A split only happens in the splits layout. `side` never changes the layout itself:
+    the hint names the command, on the socket `side` uses, so it works typed anywhere.
+    `match` picks the tab for it (`window_id:3`); without it, kitty's active tab.
+    """
     if tab is None:
-        return
+        return None
     enabled = [
         str(layout).partition(":")[0] for layout in tab.get("enabled_layouts", [])
     ]
     if "splits" not in enabled:
-        raise SideError(
-            "kitty cannot split a window: add `enabled_layouts splits,*` to kitty.conf, "
-            "or open a tab with `side --tab`"
+        return Problem(
+            "kitty has no splits layout enabled",
+            "To split, add `enabled_layouts splits,*` to kitty.conf.",
         )
-    if tab.get("layout") != "splits":
-        raise SideError(
-            f"kitty is in the {tab.get('layout')} layout, which cannot split to the right: "
-            "run `kitty @ goto-layout splits`, or open a tab with `side --tab`"
+    layout = tab.get("layout")
+    if layout != "splits":
+        where = f" --match {match}" if match else ""
+        return Problem(
+            f"kitty layout {layout}",
+            f"To split, run: kitty @ --to {socket} goto-layout{where} splits",
         )
+    return None
+
+
+def require_splits(
+    tab: dict | None, socket: str, place: Place, match: str = ""
+) -> None:
+    """SideError when kitty cannot split the tab now; see layout_problem."""
+    if problem := layout_problem(tab, socket, match):
+        hint = f". {problem.hint}" if problem.hint else ""
+        raise SideError(f"{place} not possible here ({problem.reason}){hint}")
 
 
 def typed(text: str) -> str:
@@ -426,8 +453,8 @@ class KittyHost(Remote):
             if place == "tab":
                 where += ["--type=tab"]
             else:
-                require_splits(tab)
-                where += ["--next-to", f"id:{parent}", "--location=vsplit"]
+                require_splits(tab, self.socket, place, f"window_id:{parent}")
+                where += ["--next-to", f"id:{parent}", LOCATIONS[place]]
         # The window starts with kitty's environment, not this process's: what the
         # program needs is named. Not focused: focus is the Viewer's.
         result = self.remote(
@@ -481,6 +508,14 @@ class KittyHost(Remote):
         if not found or not found.live or not found.address:
             raise SideError(f"no kitty window named {name}")
         return found.address
+
+    def tab_of(self, window: str) -> dict | None:
+        """The tab the window is in; None when kitty lists no such window."""
+        listing = self.answering()
+        return next(
+            (tab for _, tab, w in windows_of(listing) if str(w.get("id")) == window),
+            None,
+        )
 
     def read(self, name: str, lines: int | None = None) -> str:
         window = self.window(name)
@@ -558,7 +593,8 @@ class KittyHost(Remote):
 
 class KittyViewer(Remote):
     name = "kitty"
-    places: tuple[Place, ...] = ("right", "tab", "window")
+    title = "kitty"
+    places: tuple[Place, ...] = ("right", "down", "tab", "window")
 
     def __init__(
         self, host: Host, run: Runner, environ: Mapping[str, str] | None = None
@@ -599,11 +635,28 @@ class KittyViewer(Remote):
             # kitty answers but refuses remote control; `show` says what to change.
             return False
 
-    def no_window_note(self, address: str) -> str:
+    def no_window_note(self) -> str:
         if self.own:
-            return f"kitty is not answering on {self.socket}; {HOW_TO_LISTEN}"
-        hint = self.host.attach_hint(address)
-        return f"kitty is not answering on {self.socket}.\nAttach it with: {hint}"
+            return f"kitty is not answering on {self.socket}; {HOW_TO_LISTEN}."
+        return f"kitty is not answering on {self.socket}."
+
+    def place_problem(self, place: Place) -> Problem | None:
+        """A split needs the splits layout in the tab it would go in.
+
+        That is the agent's window's tab for kitty's own windows, where the Host puts
+        the split next to it; for another Host's terminals, the active tab of the
+        focused OS window, which `launch` splits.
+        """
+        if place not in LOCATIONS:
+            return None
+        if self.own:
+            parent = self.host.agent_terminal()
+            tab = self.host.tab_of(parent)  # type: ignore[attr-defined]
+            return layout_problem(tab, self.socket, f"window_id:{parent}")
+        return layout_problem(self.active_tab(self.answering()), self.socket)
+
+    def opened(self, place: Place) -> str:
+        return f"{PLACE_WORDS[place]} in kitty"
 
     def find_pane(self, address: str) -> str | None:
         if self.own:
@@ -630,12 +683,13 @@ class KittyViewer(Remote):
             return self.find_pane(address) is not None
         argv = self.host.attach_argv(address)
         listing = self.answering()
-        if place == "right":
-            require_splits(self.active_tab(listing))
+        if place in LOCATIONS:
+            require_splits(self.active_tab(listing), self.socket, place)
         where = {
             "tab": "--type=tab",
             "window": "--type=os-window",
-        }.get(place, "--location=vsplit")
+            **LOCATIONS,
+        }[place]
         # The window starts with kitty's environment, not this process's: what picks
         # the Host's server here goes with it, or it would attach to another one.
         env = core_of(self.host, self.environ)

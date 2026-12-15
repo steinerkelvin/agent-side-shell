@@ -6,10 +6,12 @@ import os
 import shlex
 
 from side_shell.backends import (
-    PLACES,
+    PANE_PLACES,
+    PLACE_WORDS,
     Capabilities,
     Host,
     Place,
+    Problem,
     Runner,
     SideError,
     Terminal,
@@ -150,7 +152,8 @@ class HerdrHost:
 
 class HerdrViewer:
     name = "herdr"
-    places = PLACES
+    title = "the Herdr app"
+    places = PANE_PLACES
 
     def __init__(self, host: Host, run: Runner):
         # `herdr-app` shows the terminals of the Herdr core only.
@@ -164,9 +167,14 @@ class HerdrViewer:
         result = self.run("herdr-app", "ls")
         return result.returncode != 0 and "no Herdr window" in result.stderr
 
-    def no_window_note(self, address: str) -> str:
-        hint = self.host.attach_hint(address)
-        return f"No Herdr app window to show it in.\nAttach it with: {hint}"
+    def no_window_note(self) -> str:
+        return "No Herdr app window to show it in."
+
+    def place_problem(self, place: Place) -> Problem | None:
+        return None
+
+    def opened(self, place: Place) -> str:
+        return f"{PLACE_WORDS[place]} in the Herdr app"
 
     def find_pane(self, address: str) -> str | None:
         result = self.run("herdr-app", "ls")
@@ -184,7 +192,7 @@ class HerdrViewer:
 
     def show(self, address: str, place: Place) -> bool:
         # The window learns about a new terminal a moment after the core starts it,
-        # so this is refused until then.
+        # so this is refused until then. `--place` takes right, down and tab.
         result = self.run(
             "herdr-app", "do", "terminal.keep", "--terminal", address, "--place", place
         )

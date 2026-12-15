@@ -6,27 +6,56 @@ A key this version does not know is ignored, so a file written for a later `side
 still works here.
 """
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 import os
 from pathlib import Path
 import tomllib
+from typing import cast
 
-from side_shell.backends import SideError
+from side_shell.backends import PLACES, Place, SideError
 
 
 @dataclass(frozen=True)
 class Settings:
     # The terminal program a plain terminal window is opened with; None when not set.
     terminal: str | None = None
-    # Whether a plain terminal window is opened for a new side shell at all.
+    # Whether `side` may open a new OS window at all when no flag asks for one.
     open_window: bool = True
+    # The places tried first, in this order, when no flag names one; the rest of the
+    # built-in order follows.
+    preferred_place: tuple[Place, ...] = ()
 
 
-# Key -> (type it must have, how a wrong one is described).
-KEYS: dict[str, tuple[type, str]] = {
-    "terminal": (str, "a string"),
-    "open_window": (bool, "true or false"),
+def check_terminal(value: object) -> str | None:
+    if not isinstance(value, str):
+        raise ValueError("a string")
+    # An empty string sets nothing, as an empty variable does.
+    return value if value.strip() else None
+
+
+def check_open_window(value: object) -> bool:
+    if not isinstance(value, bool):
+        raise ValueError("true or false")
+    return value
+
+
+def check_preferred_place(value: object) -> tuple[Place, ...]:
+    """A place, or a list of places; each one of PLACES."""
+    items = [value] if isinstance(value, str) else value
+    if not isinstance(items, list) or not all(
+        isinstance(item, str) and item in PLACES for item in items
+    ):
+        raise ValueError(f"a place or a list of places ({', '.join(PLACES)})")
+    return tuple(cast(list[Place], items))
+
+
+# Key -> what checks a value and turns it into the setting; a ValueError says what the
+# value must be.
+KEYS: dict[str, Callable[[object], object]] = {
+    "terminal": check_terminal,
+    "open_window": check_open_window,
+    "preferred_place": check_preferred_place,
 }
 
 
@@ -39,6 +68,35 @@ def path(environ: Mapping[str, str] = os.environ) -> Path:
     return Path(base) / "side" / "config.toml"
 
 
+def read_table(where: Path) -> dict | None:
+    """The file's table; None when there is no file. SideError when it cannot be read."""
+    try:
+        raw = where.read_bytes()
+    except FileNotFoundError:
+        return None
+    except OSError as error:
+        raise SideError(
+            f"{where}: cannot read it: {error.strerror or error}"
+        ) from error
+    try:
+        return tomllib.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
+        raise SideError(f"{where}: not valid TOML: {error}") from error
+
+
+def settings_from(table: Mapping[str, object], where: Path) -> Settings:
+    """The settings a file's table holds; SideError naming the key of a wrong value."""
+    found: dict[str, object] = {}
+    for key, check in KEYS.items():
+        if key not in table:
+            continue
+        try:
+            found[key] = check(table[key])
+        except ValueError as error:
+            raise SideError(f"{where}: `{key}` must be {error}") from error
+    return Settings(**found)  # type: ignore[arg-type]
+
+
 def load(environ: Mapping[str, str] = os.environ) -> Settings:
     """The settings in the file; the defaults when there is none.
 
@@ -47,29 +105,5 @@ def load(environ: Mapping[str, str] = os.environ) -> Settings:
     that was not meant.
     """
     where = path(environ)
-    try:
-        raw = where.read_bytes()
-    except FileNotFoundError:
-        return Settings()
-    except OSError as error:
-        raise SideError(
-            f"{where}: cannot read it: {error.strerror or error}"
-        ) from error
-    try:
-        table = tomllib.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
-        raise SideError(f"{where}: not valid TOML: {error}") from error
-    found: dict[str, object] = {}
-    for key, (kind, described) in KEYS.items():
-        if key not in table:
-            continue
-        value = table[key]
-        if not isinstance(value, kind):
-            raise SideError(f"{where}: `{key}` must be {described}")
-        found[key] = value
-    terminal = found.get("terminal")
-    return Settings(
-        # An empty string sets nothing, as an empty variable does.
-        terminal=terminal if isinstance(terminal, str) and terminal.strip() else None,
-        open_window=bool(found.get("open_window", True)),
-    )
+    table = read_table(where)
+    return Settings() if table is None else settings_from(table, where)

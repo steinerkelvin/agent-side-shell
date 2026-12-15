@@ -22,7 +22,6 @@ from side_shell.backends.herdr import HerdrHost, HerdrViewer
 from side_shell.backends.kitty import KittyHost, KittyViewer
 from side_shell.backends.terminal import TerminalViewer
 from side_shell.backends.tmux import TmuxHost, TmuxViewer
-from tests.unit import NO_CONFIG
 
 DISPLAY = {"DISPLAY": ":99"}
 
@@ -123,6 +122,33 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(
             got, config.Settings(terminal="ghostty --x", open_window=False)
         )
+
+    def test_preferred_place_is_a_list_of_places_or_one(self):
+        self.write('preferred_place = ["down", "right", "tab"]\n')
+        self.assertEqual(
+            config.load(self.environ).preferred_place, ("down", "right", "tab")
+        )
+        self.write('preferred_place = "window"\n')
+        self.assertEqual(config.load(self.environ).preferred_place, ("window",))
+        self.write("preferred_place = []\n")
+        self.assertEqual(config.load(self.environ).preferred_place, ())
+        self.assertEqual(config.Settings().preferred_place, ())
+
+    def test_preferred_place_must_name_places(self):
+        for text in (
+            'preferred_place = "bottom"\n',
+            'preferred_place = ["down", 3]\n',
+            "preferred_place = true\n",
+            'preferred_place = ["left"]\n',
+        ):
+            with self.subTest(text):
+                self.write(text)
+                with self.assertRaisesRegex(
+                    SideError,
+                    r"`preferred_place` must be a place or a list of places "
+                    r"\(right, down, tab, window\)$",
+                ):
+                    config.load(self.environ)
 
     def test_an_empty_terminal_sets_nothing(self):
         self.write('terminal = "  "\n')
@@ -356,12 +382,23 @@ class ShowTests(unittest.TestCase):
         with patch, self.assertRaisesRegex(SideError, "^cannot start nope: No such"):
             viewer({"SIDE_TERMINAL": "nope"}).show("t9", "right")
 
-    def test_it_finds_nothing_and_says_how_to_attach(self):
+    def test_it_finds_nothing_and_opens_only_windows(self):
         view = viewer()
         self.assertIsNone(view.find_pane("t9"))
         self.assertIsNone(view.focus("t9"))
         self.assertFalse(view.finds_views)
-        self.assertEqual(view.attach_line("t9"), "Attach it with: hc attach t9")
+        self.assertEqual(view.places, ("window",))
+
+    def test_the_line_names_the_terminal_as_a_person_does(self):
+        for value, name in (
+            ("ghostty --x", "Ghostty"),
+            ("/nix/store/abc-ghostty/bin/.ghostty-wrapped", "Ghostty"),
+            ("kitty", "kitty"),
+            ("foot {}", "foot"),
+        ):
+            with self.subTest(value):
+                view = viewer({"SIDE_TERMINAL": value})
+                self.assertEqual(view.opened("window"), f"in a new {name} window")
 
     def test_a_side_typed_in_the_shell_gets_the_display_and_the_terminal(self):
         environ = {"WAYLAND_DISPLAY": "w-1", "SIDE_TERMINAL": "foot", "OTHER": "x"}
@@ -380,8 +417,13 @@ class ShowTests(unittest.TestCase):
 
 
 class WindowWantedTests(unittest.TestCase):
+    def choose(self, *args, **settings) -> cli.Choice:
+        view = viewer({"SIDE_TERMINAL": "myterm"})
+        return cli.choose_place(view, *args, settings=config.Settings(**settings))
+
     def test_a_display_and_the_default_open_a_window(self):
         self.assertFalse(viewer().no_window())
+        self.assertEqual(self.choose(), cli.Choice("window"))
 
     def test_no_display_opens_none(self):
         for environ in ({}, {"DISPLAY": "", "WAYLAND_DISPLAY": ""}):
@@ -389,29 +431,38 @@ class WindowWantedTests(unittest.TestCase):
                 view = TerminalViewer(HerdrHost(done), done, environ, config.Settings())
                 self.assertTrue(view.no_window())
                 self.assertEqual(
-                    view.no_window_note("t9"),
-                    "No display to open a terminal window on.\nAttach it with: hc attach t9",
+                    view.no_window_note(), "No display to open a terminal window on."
                 )
         self.assertFalse(viewer({"DISPLAY": "", "WAYLAND_DISPLAY": "w"}).no_window())
 
     def test_open_window_false_opens_none_unless_window_is_asked_for(self):
-        view = viewer(open_window=False)
-        self.assertTrue(view.no_window())
+        got = self.choose(open_window=False)
+        self.assertIsNone(got.place)
+        (note,) = got.notes
         self.assertRegex(
-            view.no_window_note("t9"),
-            r"^No window opened \(open_window = false in .*config\.toml\)\.\n"
-            r"Attach it with: hc attach t9$",
+            note, r"^No window opened \(open_window = false in .*config\.toml\)\.$"
         )
-        view.want_window(True)
-        self.assertFalse(view.no_window())
+        # A flag is a demand for this call.
+        self.assertEqual(self.choose("window", open_window=False).place, "window")
 
     def test_no_window_opens_none_for_this_call(self):
-        view = viewer()
-        view.want_window(False)
-        self.assertTrue(view.no_window())
+        view = viewer({"SIDE_TERMINAL": "myterm"})
+        got = cli.choose_place(view, None, config.Settings(), no_window=True)
         self.assertEqual(
-            view.no_window_note("t9"),
-            "No window opened (--no-window).\nAttach it with: hc attach t9",
+            got, cli.Choice(None, notes=("No window opened (--no-window).",))
+        )
+
+    def test_a_place_it_never_opens_is_skipped_quietly_unless_configured(self):
+        self.assertEqual(self.choose(preferred_place=("window",)).notes, ())
+        got = self.choose(preferred_place=("down", "tab"))
+        self.assertEqual(got.place, "window")
+        self.assertEqual(
+            got.notes,
+            (
+                "down not possible here (a plain terminal window cannot open a split"
+                " below).",
+                "tab not possible here (a plain terminal window cannot open a new tab).",
+            ),
         )
 
 
@@ -438,8 +489,7 @@ class SelectionTests(unittest.TestCase):
                 # Nothing is asked of the app when nothing could replace it.
                 self.assertEqual(app.calls, [])
                 self.assertEqual(
-                    view.no_window_note("t9"),
-                    "No Herdr app window to show it in.\nAttach it with: hc attach t9",
+                    view.no_window_note(), "No Herdr app window to show it in."
                 )
 
     def test_herdr_app_users_see_no_change(self):
@@ -541,22 +591,34 @@ class OpenTests(unittest.TestCase):
         self.assertEqual(
             started.argv(), [["myterm", "--flag", "-e", "hc", "attach", "t9"]]
         )
-        self.assertEqual(
-            out,
-            "Opened a new terminal window for it.\nAttach it with: hc attach t9\n"
-            "side shell 1: t9\n",
-        )
+        self.assertEqual(out, "side shell 1 (t9) opened in a new myterm window.\n")
         # The Host started the shell with the Viewer's name and the display.
         run = next(call for call in core.calls if call[:2] == ("hc", "run"))
         self.assertIn("SIDE_VIEWER=terminal", run)
         self.assertIn("DISPLAY=:99", run)
 
-    def test_plain_tab_and_window_all_open_one_window(self):
-        for args in ((), ("--tab",), ("--window",), ("new",), ("3",)):
+    def test_plain_window_new_and_a_number_open_one_window(self):
+        for args in ((), ("--window",), ("new",), ("3",)):
             with self.subTest(args):
                 _, started, code, _, _ = self.side(*args)
                 self.assertEqual(code, 0)
                 self.assertEqual(len(started.calls), 1)
+
+    def test_a_place_it_cannot_open_is_refused_and_nothing_starts(self):
+        for flag, noun in (
+            ("--right", "a split to the right"),
+            ("--down", "a split below"),
+            ("--tab", "a new tab"),
+        ):
+            with self.subTest(flag):
+                core, started, code, out, err = self.side(flag)
+                self.assertEqual(code, 1)
+                self.assertEqual(
+                    err,
+                    f"side: {flag} not possible here (a plain terminal window cannot"
+                    f" open {noun})\n",
+                )
+                self.assertEqual((core.started(), started.calls, out), ([], [], ""))
 
     def test_a_shell_already_open_gets_the_line_and_no_second_window(self):
         for args in ((), ("1",), ("--window",)):
@@ -567,8 +629,11 @@ class OpenTests(unittest.TestCase):
                 self.assertEqual(code, 0)
                 self.assertEqual(core.started(), [])
                 self.assertEqual(started.calls, [])
-                self.assertIn("Attach it with: hc attach t9\n", out)
-                self.assertIn("cannot find", out)
+                self.assertEqual(
+                    out,
+                    "side shell 1 is already running (t9). side did not open a window"
+                    " for it this time. To see it: hc attach t9\n",
+                )
 
     def test_new_beside_an_open_one_opens_a_window_for_the_new_one(self):
         core, started, _, _, _ = self.side("new", live=frozenset({"side-t2"}))
@@ -582,8 +647,9 @@ class OpenTests(unittest.TestCase):
         self.assertEqual(started.calls, [])
         self.assertEqual(
             out,
-            "No window opened (--no-window).\nAttach it with: hc attach t9\n"
-            "side shell 1: t9\n",
+            "No window opened (--no-window).\n"
+            "side shell 1 (t9) started with no window. Attach it with:\n"
+            "hc attach t9\n",
         )
 
     def test_the_config_can_turn_it_off_and_window_back_on(self):
@@ -613,8 +679,9 @@ class OpenTests(unittest.TestCase):
         self.assertEqual(started.calls, [])
         self.assertEqual(
             out,
-            "No Herdr app window to show it in.\nAttach it with: hc attach t9\n"
-            "side shell 1: t9\n",
+            "No Herdr app window to show it in.\n"
+            "side shell 1 (t9) started with no window. Attach it with:\n"
+            "hc attach t9\n",
         )
 
     def test_a_terminal_that_fails_leaves_the_shell_and_says_so(self):
@@ -626,18 +693,20 @@ class OpenTests(unittest.TestCase):
                 core, _, exit_code, out, err = self.side(code=code)
                 self.assertEqual(exit_code, 0, err)
                 self.assertEqual(core.started(), ["side-t2"])
-                first, attach, second = out.splitlines()
+                first, second, attach = out.splitlines()
                 self.assertTrue(first.startswith(f"No window opened: {said}"), first)
                 self.assertTrue(first.endswith("."), first)
-                self.assertEqual(attach, "Attach it with: hc attach t9")
-                self.assertEqual(second, "side shell 1: t9")
+                self.assertEqual(
+                    second, "side shell 1 (t9) started with no window. Attach it with:"
+                )
+                self.assertEqual(attach, "hc attach t9")
 
     def test_no_terminal_anywhere_says_how_to_name_one(self):
         del self.environ["SIDE_TERMINAL"]
         _, _, code, out, _ = self.side(PATH="/nonexistent")
         self.assertEqual(code, 0)
         self.assertIn("no terminal program found", out)
-        self.assertIn("Attach it with: hc attach t9", out)
+        self.assertTrue(out.endswith("Attach it with:\nhc attach t9\n"), out)
 
     def test_fork_opens_a_window_and_takes_no_window(self):
         session = {"session_id": "s1", "cwd": self.environ["HOME"], "config_dir": "/c"}
@@ -659,63 +728,38 @@ class OpenTests(unittest.TestCase):
 
 
 class FlagTests(unittest.TestCase):
-    """--no-window where a shell goes in a window already open; the pair together."""
+    """--no-window only takes `window` out; the pair together is an error."""
 
-    def refused(self, environ: dict[str, str], app: bool) -> tuple[int, str, list]:
-        calls: list[tuple[str, ...]] = []
-
-        def answer(*argv: str, **limits):
-            calls.append(argv)
-            if argv[0] == "herdr-app" and not app:
-                return done("", 2, "no Herdr window")
-            return done(json.dumps({"spaces": []}))
-
-        with (
-            tempfile.TemporaryDirectory() as tmp,
-            mock.patch.dict(
-                os.environ,
-                {**environ, **NO_CONFIG, "XDG_RUNTIME_DIR": tmp},
-                clear=True,
-            ),
-            mock.patch.object(cli, "run", answer),
-            mock.patch.object(sys, "argv", ["side", "--no-window"]),
-            contextlib.redirect_stdout(io.StringIO()),
-            contextlib.redirect_stderr(io.StringIO()) as err,
-        ):
-            code = cli.main()
-        return code, err.getvalue(), calls
-
-    def test_herdr_app_and_tmux_refuse_no_window_in_one_line(self):
-        for environ in (
-            {"HC_TERMINAL_ID": "t2", **DISPLAY},
-            {"HC_TERMINAL_ID": "t2"},
-            {"TMUX_PANE": "%1", "TERM": "tmux-256color", **DISPLAY},
-        ):
-            with self.subTest(environ):
-                code, message, calls = self.refused(environ, app=True)
-                self.assertEqual(code, 1)
-                self.assertEqual(message.count("\n"), 1, message)
-                self.assertRegex(message, r"^side: --no-window: \w+ shows the shell")
-                self.assertFalse(any(c[:2] == ("hc", "run") for c in calls))
-                self.assertFalse(any("split-window" in c for c in calls))
-
-    def test_kitty_as_host_or_viewer_refuses_no_window(self):
-        kitty = KittyHost(done, {"KITTY_LISTEN_ON": "unix:/k", "KITTY_WINDOW_ID": "1"})
+    def test_no_window_is_accepted_where_shells_go_in_panes(self):
         answering = lambda *argv, **limits: done("[]")  # noqa: E731
+        environ = {"KITTY_LISTEN_ON": "unix:/k", "KITTY_WINDOW_ID": "1"}
+        kitty = KittyHost(answering, environ)
         for view in (
+            HerdrViewer(HerdrHost(App(True)), App(True)),
+            TmuxViewer(TmuxHost(answering), answering),
             KittyViewer(kitty, answering),
             KittyViewer(HerdrHost(done), answering, {"KITTY_LISTEN_ON": "unix:/k"}),
         ):
-            with (
-                self.subTest(view.own),
-                self.assertRaisesRegex(SideError, "--no-window"),
-            ):
-                cli.check_window(view, False)
+            with self.subTest(view.name):
+                got = cli.choose_place(view, None, config.Settings(), no_window=True)
+                self.assertEqual(got, cli.Choice("right"))
 
     def test_herdr_with_no_window_at_all_lets_no_window_stand(self):
         # No display and no app window: nothing would be opened, as asked.
         view = HerdrViewer(HerdrHost(App(False)), App(False))
-        cli.check_window(view, False)
+        got = cli.choose_place(view, None, config.Settings(), no_window=True)
+        self.assertEqual(
+            got,
+            cli.Choice(
+                None, window=False, notes=("No Herdr app window to show it in.",)
+            ),
+        )
+        # A flag cannot be had there.
+        with self.assertRaisesRegex(
+            SideError,
+            r"^--tab not possible here \(no Herdr app window to show it in\)$",
+        ):
+            cli.choose_place(view, "tab")
 
     def test_window_with_no_window_is_an_error(self):
         for argv in (
@@ -734,9 +778,26 @@ class FlagTests(unittest.TestCase):
             )
 
     def test_window_is_refused_where_no_os_window_can_be_opened(self):
-        with self.assertRaisesRegex(SideError, "^--window needs kitty or a plain"):
-            cli.check_place(HerdrViewer(HerdrHost(done), done), "window")
-        cli.check_place(viewer(), "window")
+        with self.assertRaisesRegex(
+            SideError,
+            r"^--window not possible here \(the Herdr app cannot open a new OS window\)$",
+        ):
+            cli.choose_place(HerdrViewer(HerdrHost(done), done), "window")
+        view = viewer({"SIDE_TERMINAL": "myterm"})
+        self.assertEqual(cli.choose_place(view, "window"), cli.Choice("window"))
+
+    def test_two_places_are_an_error(self):
+        for argv in (
+            ["side", "--tab", "--down"],
+            ["side", "fork", "--right", "--window"],
+        ):
+            with (
+                self.subTest(argv),
+                mock.patch.object(sys, "argv", argv),
+                contextlib.redirect_stderr(io.StringIO()) as err,
+            ):
+                self.assertEqual(cli.main(), 2)
+            self.assertIn("cannot be used together: one place per call", err.getvalue())
 
     def test_cfork_passes_no_window_on(self):
         with (
@@ -747,6 +808,18 @@ class FlagTests(unittest.TestCase):
 
             cfork.main()
             self.assertEqual(sys.argv[1:], ["fork", "--tab", "--no-window"])
+
+    def test_cfork_takes_any_place_flag_in_place_of_the_tab(self):
+        for flag in ("--right", "--down", "--window"):
+            with (
+                self.subTest(flag),
+                mock.patch.object(cli, "main", lambda: 0),
+                mock.patch.object(sys, "argv", ["cfork", flag, "go", "--", "--tab"]),
+            ):
+                from side_shell import cfork
+
+                cfork.main()
+                self.assertEqual(sys.argv[1:], ["fork", flag, "go", "--", "--tab"])
 
 
 if __name__ == "__main__":

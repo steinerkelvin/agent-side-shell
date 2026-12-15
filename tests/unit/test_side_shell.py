@@ -60,25 +60,58 @@ class FakeHerdr:
 
 
 class AttachTests(unittest.TestCase):
-    def attach(self, fake: FakeHerdr) -> None:
+    def attach(self, fake: FakeHerdr, **kwargs) -> str:
         with (
             mock.patch.object(cli, "run", fake),
             mock.patch.object(cli, "ATTACH_DELAY_SECONDS", 0),
+            contextlib.redirect_stdout(io.StringIO()) as out,
         ):
-            cli.attach("t9")
+            cli.attach("t9", **kwargs)
+        return out.getvalue()
 
     def test_focuses_a_terminal_that_already_has_a_pane(self):
         fake = FakeHerdr()
         fake.pane = "p1"
-        self.attach(fake)
+        said = self.attach(fake)
         self.assertEqual(fake.count("terminal.keep"), 0)
         self.assertEqual(fake.count("pane.focus"), 1)
+        self.assertEqual(said, "side shell 1 (t9) focused in the Herdr app.\n")
 
     def test_live_terminal_without_a_pane_gets_one(self):
         fake = FakeHerdr()
-        self.attach(fake)
+        said = self.attach(fake)
         self.assertEqual(fake.count("terminal.keep"), 1)
         self.assertEqual(fake.count("pane.focus"), 1)
+        self.assertEqual(
+            said, "side shell 1 (t9) opened to the right in the Herdr app.\n"
+        )
+
+    def test_each_place_is_asked_for_by_name_and_said(self):
+        for place, words in (
+            ("right", "to the right"),
+            ("down", "below"),
+            ("tab", "in a new tab"),
+        ):
+            with self.subTest(place):
+                fake = FakeHerdr()
+                said = self.attach(
+                    fake, choice=cli.Choice(place), started=True, what="side shell 3"
+                )
+                (keep,) = [call for call in fake.calls if "terminal.keep" in call]
+                self.assertEqual(keep[keep.index("--place") + 1], place)
+                self.assertEqual(
+                    said, f"side shell 3 (t9) opened {words} in the Herdr app.\n"
+                )
+
+    def test_the_lines_of_skipped_places_come_first(self):
+        fake = FakeHerdr()
+        choice = cli.Choice("down", notes=("window not possible here (why).",))
+        said = self.attach(fake, choice=choice, started=True)
+        self.assertEqual(
+            said,
+            "window not possible here (why).\n"
+            "side shell 1 (t9) opened below in the Herdr app.\n",
+        )
 
     def test_retries_until_the_window_knows_the_terminal(self):
         fake = FakeHerdr(keep_failures=3)
@@ -95,12 +128,79 @@ class AttachTests(unittest.TestCase):
 
     def test_without_an_app_window_it_says_how_to_attach(self):
         fake = FakeHerdr(window=False)
-        out = io.StringIO()
-        with contextlib.redirect_stdout(out):
-            self.attach(fake)
-        self.assertIn("hc attach t9", out.getvalue())
+        said = self.attach(fake, started=True)
+        self.assertEqual(
+            said,
+            "No Herdr app window to show it in.\n"
+            "side shell 1 (t9) started with no window. Attach it with:\n"
+            "hc attach t9\n",
+        )
         self.assertEqual(fake.count("terminal.keep"), 0)
         self.assertEqual(fake.count("ls"), 1)
+        # A shell that was already running: one line, with the command.
+        said = self.attach(FakeHerdr(window=False))
+        self.assertEqual(
+            said,
+            "side shell 1 is already running (t9). side did not open a window for it"
+            " this time. To see it: hc attach t9\n",
+        )
+
+
+class UnknownOptionTests(unittest.TestCase):
+    """One line for an option `side` does not know, never the whole usage text."""
+
+    def main(self, *args: str) -> tuple[int, str]:
+        with (
+            mock.patch.object(sys, "argv", ["side", *args]),
+            mock.patch.object(cli, "run", lambda *argv, **limits: done(returncode=1)),
+            contextlib.redirect_stdout(io.StringIO()) as out,
+            contextlib.redirect_stderr(io.StringIO()) as err,
+        ):
+            code = cli.main()
+        self.assertEqual(out.getvalue(), "")
+        return code, err.getvalue()
+
+    def test_a_place_like_one_gets_the_places(self):
+        for args in (
+            ("--bottom",),
+            ("new", "--left"),
+            ("2", "--up"),
+            ("--split",),
+            ("--new-tab",),
+            ("fork", "--below"),
+        ):
+            with self.subTest(args):
+                code, err = self.main(*args)
+                self.assertEqual(code, 2)
+                self.assertEqual(
+                    err,
+                    f"side: unknown option {args[-1]}. Places are --right, --down,"
+                    " --tab, --window. See side --help.\n",
+                )
+
+    def test_any_other_gets_the_first_and_last_sentences(self):
+        for args in (("--frob",), ("new", "-x"), ("fork", "--frob"), ("ls", "--frob")):
+            with self.subTest(args):
+                code, err = self.main(*args)
+                self.assertEqual(code, 2)
+                self.assertEqual(
+                    err, f"side: unknown option {args[-1]}. See side --help.\n"
+                )
+
+    def test_an_option_is_written_out_in_full(self):
+        code, err = self.main("fork", "--win")
+        self.assertEqual(code, 2)
+        self.assertIn("unknown option --win.", err)
+
+    def test_help_is_printed_wherever_it_is_asked_for(self):
+        for args in (("--help",), ("-h",), ("new", "--help")):
+            with (
+                self.subTest(args),
+                mock.patch.object(sys, "argv", ["side", *args]),
+                contextlib.redirect_stdout(io.StringIO()) as out,
+            ):
+                self.assertEqual(cli.main(), 0)
+            self.assertEqual(out.getvalue(), cli.HELP)
 
 
 class DigestTests(unittest.TestCase):
@@ -468,7 +568,7 @@ class ForkTests(OpenTests):
         self.prompt()
         fake, code, said = self.fork()
         self.assertEqual(code, 0)
-        self.assertIn("fork 1: t9", said)
+        self.assertIn("fork 1 (t9) opened to the right in the Herdr app.", said)
         run = self.launched(fake)
         self.assertEqual(run[run.index("--parent") + 1], "t2")
         self.assertEqual(run[run.index("--cwd") + 1], self.project)
@@ -526,7 +626,7 @@ class ForkTests(OpenTests):
         self.prompt()
         fake, _, said = self.fork(live=frozenset({"fork-t2-1"}))
         self.assertEqual(fake.started(), ["fork-t2-2"])
-        self.assertIn("fork 2:", said)
+        self.assertIn("fork 2 (t9) opened", said)
 
     def test_from_a_side_shell_it_forks_the_agent_session(self):
         self.prompt()

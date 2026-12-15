@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from side_shell import backends, cli
+from side_shell import backends, cli, config
 from side_shell.backends import SideError
 from side_shell.backends.herdr import HerdrHost
 from side_shell.backends.kitty import KittyHost, KittyViewer, own_address
@@ -50,7 +50,9 @@ def window(
     }
 
 
-def listing(*windows: dict, layout: str = "splits") -> list[dict]:
+def listing(
+    *windows: dict, layout: str = "splits", enabled: tuple[str, ...] = ()
+) -> list[dict]:
     return [
         {
             "id": 1,
@@ -62,7 +64,7 @@ def listing(*windows: dict, layout: str = "splits") -> list[dict]:
                     "is_focused": True,
                     "is_active": True,
                     "layout": layout,
-                    "enabled_layouts": [layout],
+                    "enabled_layouts": list(enabled or (layout,)),
                     "windows": list(windows),
                 }
             ],
@@ -73,8 +75,10 @@ def listing(*windows: dict, layout: str = "splits") -> list[dict]:
 class Kitty:
     """Answers `kitty @ --to SOCKET`, recording each call."""
 
-    def __init__(self, *windows: dict, layout: str = "splits"):
-        self.ls = done(json.dumps(listing(*windows, layout=layout)))
+    def __init__(
+        self, *windows: dict, layout: str = "splits", enabled: tuple[str, ...] = ()
+    ):
+        self.ls = done(json.dumps(listing(*windows, layout=layout, enabled=enabled)))
         self.launch = done("7\n")
         self.text = {"screen": "a\rb\nc\n\n", "all": "h1\nh2\nh3\na\rb\nc\n\n"}
         self.calls: list[tuple[str, ...]] = []
@@ -219,6 +223,15 @@ class StartTests(unittest.TestCase):
         with self.assertRaisesRegex(SideError, "enabled_layouts splits"):
             kitty_host.start("side-1", ["zsh"], parent="1", cwd="/w")
         self.assertEqual(kitty.sent("launch"), [])
+
+    def test_down_splits_below_the_agents_window(self):
+        kitty_host, kitty = host()
+        kitty_host.start("side-1", ["zsh"], parent="1", cwd="/w", place="down")
+        (launch,) = kitty.sent("launch")
+        self.assertEqual(
+            launch[:5],
+            ("--match", "window_id:1", "--next-to", "id:1", "--location=hsplit"),
+        )
 
     def test_an_unknown_parent_or_a_failed_launch_is_an_error(self):
         kitty_host, kitty = host()
@@ -398,7 +411,7 @@ class ViewerTests(unittest.TestCase):
         kitty.ls = done("", 1, UNREACHABLE)
         view, _ = self.viewer(kitty)
         self.assertTrue(view.no_window())
-        self.assertIn(SOCKET, view.no_window_note("4"))
+        self.assertIn(SOCKET, view.no_window_note())
 
 
 class OpenTests(unittest.TestCase):
@@ -417,14 +430,17 @@ class OpenTests(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
-    def open(self, **kwargs) -> Kitty:
-        kitty = Kitty(AGENT)
+    def open(self, layout: str = "splits", **kwargs) -> Kitty:
+        enabled = (layout, "splits")
+        kitty = Kitty(AGENT, layout=layout, enabled=enabled)
 
         def answer(*argv: str):
             result = kitty(*argv)
             if argv[4] == "launch":
                 shell = window(7, side_name="side-1")
-                kitty.ls = done(json.dumps(listing(AGENT, shell)))
+                kitty.ls = done(
+                    json.dumps(listing(AGENT, shell, layout=layout, enabled=enabled))
+                )
             return result
 
         with (
@@ -433,17 +449,70 @@ class OpenTests(unittest.TestCase):
             contextlib.redirect_stdout(io.StringIO()) as printed,
         ):
             cli.open_shell(**kwargs)
-        self.assertEqual(printed.getvalue(), "side shell 1: 7\n")
+        self.printed = printed.getvalue()
         return kitty
 
     def test_a_shell_opens_in_each_place_and_is_focused(self):
-        for place in ("right", "tab", "window"):
+        for place, words in (
+            ("right", "to the right"),
+            ("down", "below"),
+            ("tab", "in a new tab"),
+            ("window", "in a new window"),
+        ):
             with self.subTest(place):
                 kitty = self.open(place=place)
+                self.assertEqual(
+                    self.printed, f"side shell 1 (7) opened {words} in kitty.\n"
+                )
                 (launch,) = kitty.sent("launch")
                 self.assertIn("SIDE_HOST=kitty", " ".join(launch))
                 self.assertIn("--env=SIDE_OWNER=1", launch)
                 self.assertEqual(kitty.sent("focus-window"), [("--match", "id:7")])
+
+    def test_in_a_layout_that_cannot_split_a_tab_opens_and_both_splits_are_named(
+        self,
+    ):
+        kitty = self.open(layout="tall")
+        (launch,) = kitty.sent("launch")
+        self.assertEqual(launch[:3], ("--match", "window_id:1", "--type=tab"))
+        self.assertEqual(
+            self.printed,
+            "right and down not possible here (kitty layout tall).\n"
+            f"To split, run: kitty @ --to {SOCKET} goto-layout --match window_id:1"
+            " splits\n"
+            "side shell 1 (7) opened in a new tab in kitty.\n",
+        )
+        # The layout is the person's: `side` never switches it.
+        self.assertEqual(kitty.sent("goto-layout"), [])
+
+    def test_a_split_demanded_in_that_layout_is_refused_and_nothing_starts(self):
+        for place in ("right", "down"):
+            with self.subTest(place):
+                with self.assertRaisesRegex(
+                    SideError,
+                    rf"^--{place} not possible here \(kitty layout tall\)\. To split,"
+                    rf" run: kitty @ --to {SOCKET} goto-layout --match window_id:1"
+                    " splits$",
+                ):
+                    kitty = self.open(layout="tall", place=place)
+        kitty = Kitty(AGENT, layout="tall", enabled=("tall", "splits"))
+        with (
+            mock.patch.object(cli, "run", kitty),
+            contextlib.redirect_stdout(io.StringIO()),
+            self.assertRaises(SideError),
+        ):
+            cli.open_shell(place="down")
+        self.assertEqual(kitty.sent("launch"), [])
+
+    def test_a_preferred_place_comes_first(self):
+        settings = config.Settings(preferred_place=("tab",))
+        with mock.patch.object(cli.config, "load", lambda *_: settings):
+            kitty = self.open()
+        (launch,) = kitty.sent("launch")
+        self.assertIn("--type=tab", launch)
+        self.assertEqual(
+            self.printed, "side shell 1 (7) opened in a new tab in kitty.\n"
+        )
 
     def test_notes_wait_for_the_digest_unless_pushed(self):
         self.assertFalse(cli.delivers_now(KittyHost(done, ENV)))
@@ -483,7 +552,8 @@ class WindowPlaceTests(unittest.TestCase):
                 self.assertEqual(message.count("\n"), 1, message)
                 self.assertRegex(
                     message,
-                    r"^side: --window needs kitty or a plain terminal window.*--tab",
+                    r"^side: --window not possible here \((the Herdr app|tmux) cannot"
+                    r" open a new OS window\)\n$",
                 )
                 started = [c for c in calls if c[:2] in (("hc", "run"),)]
                 self.assertEqual(started, [])
@@ -501,7 +571,7 @@ class WindowPlaceTests(unittest.TestCase):
             mock.patch.object(cli, "live_address", lambda name: None),
             mock.patch.dict(os.environ, {"TMUX_PANE": "%1", **NO_CONFIG}, clear=True),
         ):
-            with self.assertRaisesRegex(SideError, "--window needs kitty or a plain"):
+            with self.assertRaisesRegex(SideError, "^--window not possible here"):
                 cli.fork(None, [], "window")
 
     def test_tab_and_window_together_is_an_error(self):

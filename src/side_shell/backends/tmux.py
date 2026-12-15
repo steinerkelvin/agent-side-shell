@@ -2,8 +2,8 @@
 
 A pane is visible the moment it exists, so there is no separate step that shows a
 terminal. The Host puts a new terminal where it is wanted when it starts it (a split to
-the right of the agent's pane, or a new window after the agent's), and the Viewer only
-reports whether it is there and moves focus to it.
+the right of the agent's pane or below it, or a new window after the agent's), and the
+Viewer only reports whether it is there and moves focus to it.
 
 A terminal is a pane. Its address is the pane id (`%12`); its name is a pane option,
 `@side_name`, set when it starts: a pane title is changed by the programs in it, and a
@@ -24,10 +24,12 @@ import re
 import shlex
 
 from side_shell.backends import (
-    PLACES,
+    PANE_PLACES,
+    PLACE_WORDS,
     Capabilities,
     Host,
     Place,
+    Problem,
     Runner,
     SideError,
     Terminal,
@@ -116,7 +118,9 @@ class TmuxHost:
                 raise SideError(asked.stderr.strip() or f"no tmux pane {parent}")
             where = ["new-window", "-d", "-a", "-t", asked.stdout.strip()]
         else:
-            where = ["split-window", "-h", "-d", "-t", parent]
+            # -h: side by side (to the right); -v: one above the other (below).
+            split = "-v" if place == "down" else "-h"
+            where = ["split-window", split, "-d", "-t", parent]
         result = self.run(
             "tmux", *where, "-c", cwd, "-P", "-F", "#{pane_id}", "--", *prefix, *argv
         )
@@ -239,7 +243,8 @@ class TmuxHost:
 
 class TmuxViewer:
     name = "tmux"
-    places = PLACES
+    title = "tmux"
+    places = PANE_PLACES
 
     def __init__(self, host: Host, run: Runner):
         # The pane is the host's own: no other Host's terminals are in tmux.
@@ -255,9 +260,17 @@ class TmuxViewer:
         except OSError:
             return True
 
-    def no_window_note(self, address: str) -> str:
-        hint = self.host.attach_hint(address)
-        return f"tmux did not answer; once it does, attach it with: {hint}"
+    def no_window_note(self) -> str:
+        return "tmux did not answer."
+
+    def place_problem(self, place: Place) -> Problem | None:
+        return None
+
+    def opened(self, place: Place) -> str:
+        # What `--tab` opens is what tmux calls a window.
+        if place == "tab":
+            return "in a new window in tmux"
+        return f"{PLACE_WORDS[place]} in tmux"
 
     def find_pane(self, address: str) -> str | None:
         found = self.host.lookup(address)

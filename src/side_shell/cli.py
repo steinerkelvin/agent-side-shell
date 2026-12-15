@@ -1,6 +1,7 @@
 """Open a watched zsh beside the calling Herdr agent and report what ran in it."""
 
 import argparse
+from dataclasses import dataclass
 from importlib import resources
 import itertools
 import json
@@ -540,32 +541,113 @@ def output_gone(path: Path) -> bool:
         return False
 
 
-def check_place(viewer: Viewer, place: Place) -> None:
-    """Refuse a place the Viewer cannot open, before anything is started."""
-    if place not in getattr(viewer, "places", backends.PLACES):
-        raise SideError(
-            f"--{place} needs kitty or a plain terminal window to open an OS window"
-            f" ({viewer.name} shows this terminal); use --tab for a new tab"
-        )
+@dataclass(frozen=True)
+class Choice:
+    """Where a new view of a shell goes, picked before anything starts.
 
-
-def check_window(viewer: Viewer, window: bool | None) -> None:
-    """Hand --window or --no-window to a Viewer that opens windows of its own.
-
-    Elsewhere --no-window is refused before anything is started where the view would
-    go in a pane or tab of a window already open: there is no new window to leave out.
-    Where there is no window at all, nothing would be opened anyway, and it stands.
+    `place` is None when no view can be opened. `window` is False when the Viewer has
+    no window at all, so nothing can be found or focused in it either. `notes` are the
+    lines printed before the one that says where the shell is, when a view is opened
+    (or none is): the places passed over, and why.
     """
-    if window is None:
-        return
-    if want := getattr(viewer, "want_window", None):
-        want(window)
-        return
-    if window is False and not backends.no_window(viewer):
-        raise SideError(
-            f"--no-window: {viewer.name} shows the shell in a pane or tab of a window"
-            " already open, so there is no new window to leave out"
-        )
+
+    place: Place | None
+    window: bool = True
+    notes: tuple[str, ...] = ()
+
+
+def cannot(viewer: Viewer, place: Place) -> str:
+    """Why a Viewer can never open that place."""
+    return f"{viewer.title} cannot open {backends.PLACE_NOUNS[place]}"
+
+
+def as_reason(sentence: str) -> str:
+    """A sentence ("No display to open it on.") as a reason in brackets."""
+    return sentence[:1].lower() + sentence[1:].rstrip(".")
+
+
+def place_problem(viewer: Viewer, place: Place) -> backends.Problem | None:
+    """The Viewer's own answer; a Viewer that cannot be asked is a problem too."""
+    try:
+        return viewer.place_problem(place)
+    except (SideError, OSError) as error:
+        return backends.Problem(str(error))
+
+
+def and_list(words: list[str]) -> str:
+    return words[0] if len(words) == 1 else f"{', '.join(words[:-1])} and {words[-1]}"
+
+
+def skip_lines(skipped: list[tuple[Place, backends.Problem]]) -> list[str]:
+    """One line for each reason places were passed over for, then its hint."""
+    lines: list[str] = []
+    reasons = list(dict.fromkeys(problem for _, problem in skipped))
+    for problem in reasons:
+        places = [place for place, other in skipped if other == problem]
+        lines.append(f"{and_list(places)} not possible here ({problem.reason}).")
+        if problem.hint:
+            lines.append(problem.hint)
+    return lines
+
+
+def choose_place(
+    viewer: Viewer,
+    wanted: Place | None = None,
+    settings: config.Settings | None = None,
+    no_window: bool = False,
+) -> Choice:
+    """The place for a new view: the one a flag demands, else the first that works.
+
+    A flag (`wanted`) is a demand: when the Viewer cannot open that place now, this is
+    a SideError naming why, before anything starts. Without one, the places are tried
+    in an order: `preferred_place` from the config file, then the rest of PLACES.
+    `--no-window` (`no_window`) and `open_window = false` take `window` out of it.
+    A place passed over gets a line, when the person named it in the config file or
+    when what stopped it can change (kitty's layout); a place the Viewer can never
+    open is passed over in silence when only the built-in order named it. With no
+    place left, the shell gets no view and only its attach command.
+    """
+    settings = settings or config.Settings()
+    if wanted is not None:
+        if wanted not in viewer.places:
+            raise SideError(f"--{wanted} not possible here ({cannot(viewer, wanted)})")
+        if backends.no_window(viewer):
+            reason = as_reason(viewer.no_window_note())
+            raise SideError(f"--{wanted} not possible here ({reason})")
+        if problem := place_problem(viewer, wanted):
+            hint = f". {problem.hint}" if problem.hint else ""
+            raise SideError(f"--{wanted} not possible here ({problem.reason}){hint}")
+        return Choice(wanted)
+    preferred = list(dict.fromkeys(settings.preferred_place))
+    order = [
+        *preferred,
+        *(place for place in backends.PLACES if place not in preferred),
+    ]
+    off = (
+        "--no-window"
+        if no_window
+        else None
+        if settings.open_window
+        else f"open_window = false in {config.path()}"
+    )
+    if off:
+        order.remove("window")
+    if backends.no_window(viewer):
+        return Choice(None, window=False, notes=(viewer.no_window_note(),))
+    skipped: list[tuple[Place, backends.Problem]] = []
+    for place in order:
+        if place not in viewer.places:
+            if place in preferred:
+                skipped.append((place, backends.Problem(cannot(viewer, place))))
+            continue
+        if problem := place_problem(viewer, place):
+            skipped.append((place, problem))
+            continue
+        return Choice(place, notes=tuple(skip_lines(skipped)))
+    notes = skip_lines(skipped)
+    if off and "window" in viewer.places:
+        notes.append(f"No window opened ({off}).")
+    return Choice(None, notes=tuple(notes))
 
 
 def start_shell(
@@ -626,70 +708,93 @@ def start_shell(
 
 def attach(
     address: str,
-    place: Place = "right",
+    choice: Choice | None = None,
     viewer: Viewer | None = None,
     started: bool = False,
+    what: str = "side shell 1",
 ) -> None:
-    """Show the terminal in a pane, whether it is new or a live one that never got one.
+    """Show the terminal, whether it is new or a live one that never got a view, and
+    print where it is.
 
-    A new pane goes to the right of the focused one, or with place "tab" in a new tab,
-    or with "window" in a new window (kitty). `started`: this run has just started the
-    terminal, which a Viewer that cannot find its views again needs to know.
+    The new view goes where `choice` says (see choose_place); with none, the places
+    are tried as for a plain `side`. `started`: this run has just started the
+    terminal, which a Viewer that cannot find its views again needs to know. `what`
+    names the terminal in the line printed: "side shell 3", "fork 1".
     """
     viewer = viewer or current_viewer(current_host())
-    if viewer.no_window():
-        print(viewer.no_window_note(address))
-        return
+    choice = choice or choose_place(viewer)
+    attach_hint = current_host().attach_hint(address)
+    named = f"{what} ({address})"
+
+    def say(line: str, notes: tuple[str, ...] = choice.notes) -> None:
+        print("\n".join([*notes, line]))
+
+    def no_view(notes: tuple[str, ...] = choice.notes) -> None:
+        if started:
+            say(
+                f"{named} started with no window. Attach it with:\n{attach_hint}", notes
+            )
+        else:
+            say(
+                f"{what} is already running ({address}). side did not open a window"
+                f" for it this time. To see it: {attach_hint}",
+                (),
+            )
+
     if not getattr(viewer, "finds_views", True):
-        print(open_window(viewer, address, place, started))
+        # Opened only for a terminal this run started: for one already running, `side`
+        # cannot tell whether a window shows it, and a second one is not opened. A
+        # window that fails to open leaves the terminal running.
+        if choice.place is None or not started:
+            no_view()
+            return
+        try:
+            viewer.show(address, choice.place)
+        except SideError as error:
+            no_view((*choice.notes, f"No window opened: {error}."))
+            return
+        say(f"{named} opened {viewer.opened(choice.place)}.")
+        return
+    if not choice.window:
+        no_view()
         return
     kept = False
     for _ in range(ATTACH_ATTEMPTS):
         if viewer.find_pane(address):
             viewer.focus(address)
+            if started or kept:
+                say(f"{named} opened {viewer.opened(choice.place or 'right')}.")
+            else:
+                say(f"{named} focused in {viewer.title}.", ())
+            return
+        if choice.place is None:
+            no_view()
             return
         # The view may appear a moment after it is asked for, or the Viewer may refuse
         # until it knows the terminal: ask until it accepts, look until it is there.
         if not kept:
-            kept = viewer.show(address, place)
+            kept = viewer.show(address, choice.place)
         time.sleep(ATTACH_DELAY_SECONDS)
     raise SideError(f"{address} is running but got no pane; run side again to retry")
-
-
-def open_window(viewer: Viewer, address: str, place: Place, started: bool) -> str:
-    """Open a window that cannot be found again (a plain terminal's); the line to print.
-
-    Only for a terminal this run started: for one already running, `side` cannot tell
-    whether a window shows it, and a second one is not opened. A window that fails to
-    open leaves the terminal running. The command to attach it is in the line always.
-    """
-    line = viewer.attach_line(address)  # type: ignore[attr-defined]
-    if not started:
-        return f"Already running, in a window side cannot find, if any.\n{line}"
-    try:
-        viewer.show(address, place)
-    except SideError as error:
-        return f"No window opened: {error}.\n{line}"
-    return f"Opened a new terminal window for it.\n{line}"
 
 
 def open_shell(
     choice: int | None = None,
     new: bool = False,
-    place: Place = "right",
+    place: Place | None = None,
     push: bool = False,
-    window: bool | None = None,
+    no_window: bool = False,
 ) -> None:
     """Open or focus shell `choice`; with neither, the first live shell, else shell 1.
 
-    `window`: --window (True) or --no-window (False) for this call; None for neither.
+    `place`: the place a flag demands, None for none; `no_window`: --no-window.
     """
     # A config file that is wrong stops `side` before anything starts.
-    config.load()
+    settings = config.load()
     # Picked once: choosing may ask several programs what they show.
     viewer = current_viewer(current_host())
-    check_place(viewer, place)
-    check_window(viewer, window)
+    # Before anything starts: a place a flag demands that cannot be had stops here.
+    where = choose_place(viewer, place, settings, no_window)
     terminal = owner()
     known = slots(terminal)
     address = None
@@ -713,9 +818,10 @@ def open_shell(
             f"side: --push applies when a shell is opened; side shell {slot} is open."
         )
     started = address is None
-    address = address or start_shell(terminal, slot, place, push, viewer)
-    attach(address, place, viewer, started=started)
-    print(f"side shell {slot}: {address}")
+    address = address or start_shell(
+        terminal, slot, where.place or "right", push, viewer
+    )
+    attach(address, where, viewer, started=started, what=f"side shell {slot}")
 
 
 def read_hook() -> dict:
@@ -833,12 +939,12 @@ def fork_argv(session: dict, prompt: str | None, extra: list[str]) -> list[str]:
 def fork(
     prompt: str | None,
     extra: list[str],
-    place: Place = "right",
+    place: Place | None = None,
     notify: bool = False,
-    window: bool | None = None,
+    no_window: bool = False,
 ) -> int:
     """Open a Claude session that starts as a copy of the agent terminal's own."""
-    config.load()
+    settings = config.load()
     terminal = owner()
     session = read_session(terminal)
     slot = next(
@@ -854,8 +960,7 @@ def fork(
     # A bad Viewer, or a place it cannot open, is found before the session starts, not
     # after, when nothing shows it.
     viewer = current_viewer(host)
-    check_place(viewer, place)
-    check_window(viewer, window)
+    where = choose_place(viewer, place, settings, no_window)
     # A peer, not a worker: it outlives the agent, and unless asked the Host types no
     # notes about it into the agent's terminal.
     address = host.start(
@@ -864,10 +969,9 @@ def fork(
         parent=terminal,
         cwd=session["cwd"],
         notify=notify,
-        place=place,
+        place=where.place or "right",
     )
-    attach(address, place, viewer, started=True)
-    print(f"fork {slot}: {address}")
+    attach(address, where, viewer, started=True, what=f"fork {slot}")
     return 0
 
 
@@ -1799,16 +1903,26 @@ def run_tool(args: list[str]) -> int:
     kind.add_argument("--failed")
     kind.add_argument("--closed", action="store_true")
     forked = sub.add_parser("fork", exit_on_error=False)
-    where = forked.add_mutually_exclusive_group()
-    where.add_argument("--tab", action="store_true")
-    where.add_argument("--window", action="store_true")
+    for flag in PLACE_FLAGS:
+        forked.add_argument(flag, action="append_const", dest="places", const=flag)
     forked.add_argument("--no-window", action="store_true")
     forked.add_argument("--notify", action="store_true")
     forked.add_argument("prompt", nargs="?")
+    for each in (parser, *sub.choices.values()):
+        # `--win` is not `--window`: an option is written out in full.
+        each.allow_abbrev = False
     try:
-        opts = parser.parse_args(args)
+        opts, unknown = parser.parse_known_args(args)
     except (argparse.ArgumentError, SystemExit) as error:
         print(f"side: {error}\n\n{HELP}", end="", file=sys.stderr)
+        return 2
+    if options := [arg for arg in unknown if arg.startswith("-")]:
+        print(unknown_option(options[0]), file=sys.stderr)
+        return 2
+    if unknown:
+        print(
+            f"side: unexpected argument {unknown[0]}. See side --help.", file=sys.stderr
+        )
         return 2
     try:
         if opts.command == "ls":
@@ -1822,12 +1936,12 @@ def run_tool(args: list[str]) -> int:
         if opts.command == "note":
             return note(opts.shell, opts.failed)
         if opts.command == "fork":
-            if opts.window and opts.no_window:
-                print(f"side: {BOTH_WINDOW_FLAGS}", file=sys.stderr)
+            try:
+                place = place_from(opts.places or [], opts.no_window)
+            except ValueError as error:
+                print(f"side: {error}", file=sys.stderr)
                 return 2
-            place = "tab" if opts.tab else "window" if opts.window else "right"
-            window = True if opts.window else False if opts.no_window else None
-            return fork(opts.prompt, claude_args, place, opts.notify, window)
+            return fork(opts.prompt, claude_args, place, opts.notify, opts.no_window)
         return send(opts.shell, opts.text)
     except SideError as error:
         print(f"side: {error}", file=sys.stderr)
@@ -1835,6 +1949,37 @@ def run_tool(args: list[str]) -> int:
 
 
 BOTH_WINDOW_FLAGS = "--window and --no-window cannot be used together"
+# The flag that demands each place, for one call.
+PLACE_FLAGS: dict[str, Place] = {f"--{place}": place for place in backends.PLACES}
+# Words a person may try for a place. An unknown option made of one of them, or with
+# one of the last few in it, is answered with the flags that are places.
+PLACE_LIKE = frozenset({
+    "left", "up", "top", "bottom", "below", "above", "under", "over", "beside",
+    "next", "horizontal", "vertical", "float", "floating", "popup", "here", "new",
+    "east", "west", "north", "south",
+})  # fmt: skip
+PLACE_PARTS = ("split", "pane", "tab", "window", "right", "down", "side")
+
+
+def unknown_option(option: str) -> str:
+    """The one line for an option `side` does not know; for a place-like one, the places."""
+    word = option.lstrip("-").partition("=")[0].lower()
+    if word in PLACE_LIKE or any(part in word for part in PLACE_PARTS):
+        places = ", ".join(PLACE_FLAGS)
+        return f"side: unknown option {option}. Places are {places}. See side --help."
+    return f"side: unknown option {option}. See side --help."
+
+
+def place_from(flags: list[str], no_window: bool) -> Place | None:
+    """The place the flags demand, None for none; ValueError for flags that conflict."""
+    found = list(dict.fromkeys(flags))
+    if len(found) > 1:
+        raise ValueError(
+            f"{and_list(found)} cannot be used together: one place per call"
+        )
+    if no_window and found == ["--window"]:
+        raise ValueError(BOTH_WINDOW_FLAGS)
+    return PLACE_FLAGS[found[0]] if found else None
 
 
 def parse_slot(text: str) -> int:
@@ -1874,30 +2019,33 @@ def main() -> int:
         except (KeyError, ValueError, IndexError) as error:
             print(f"side: {error!r}", file=sys.stderr)
             return 1
-    places = [arg for arg in ("--tab", "--window") if arg in args]
-    if len(places) > 1:
-        print("side: --tab and --window cannot be used together", file=sys.stderr)
+    if "-h" in args or "--help" in args:
+        print(HELP, end="")
+        return 0
+    known = (*PLACE_FLAGS, "--no-window", "--push")
+    if unknown := [arg for arg in args if arg.startswith("-") and arg not in known]:
+        print(unknown_option(unknown[0]), file=sys.stderr)
         return 2
-    if "--window" in args and "--no-window" in args:
-        print(f"side: {BOTH_WINDOW_FLAGS}", file=sys.stderr)
+    no_window = "--no-window" in args
+    try:
+        place = place_from([arg for arg in args if arg in PLACE_FLAGS], no_window)
+    except ValueError as error:
+        print(f"side: {error}", file=sys.stderr)
         return 2
-    place: Place = "tab" if places == ["--tab"] else "window" if places else "right"
-    window = True if "--window" in args else False if "--no-window" in args else None
-    args = [arg for arg in args if arg not in ("--tab", "--window", "--no-window")]
     push = "--push" in args
-    args = [arg for arg in args if arg != "--push"]
+    args = [arg for arg in args if arg not in known]
     choice = None
     if len(args) == 1 and args[0].isdigit():
         choice = int(args[0])
     if choice is not None and choice < 1:
         choice = None
     if args and args != ["new"] and choice is None:
-        print(
-            HELP, end="", file=sys.stdout if args[0] in ("-h", "--help") else sys.stderr
-        )
-        return 0 if args[0] in ("-h", "--help") else 2
+        print(HELP, end="", file=sys.stderr)
+        return 2
     try:
-        open_shell(choice, new=args == ["new"], place=place, push=push, window=window)
+        open_shell(
+            choice, new=args == ["new"], place=place, push=push, no_window=no_window
+        )
     except (SideError, KeyError, OSError) as error:
         print(f"side: {error}", file=sys.stderr)
         return 1
