@@ -636,13 +636,13 @@ def choose_place(
     settings = settings or config.Settings()
     if wanted is not None:
         if wanted not in viewer.places:
-            raise SideError(f"--{wanted} not possible here ({cannot(viewer, wanted)})")
+            raise SideError(f"--{wanted} not possible here ({cannot(viewer, wanted)}).")
         if backends.no_window(viewer):
             reason = as_reason(viewer.no_window_note())
-            raise SideError(f"--{wanted} not possible here ({reason})")
+            raise SideError(f"--{wanted} not possible here ({reason}).")
         if problem := place_problem(viewer, wanted):
-            hint = f". {problem.hint}" if problem.hint else ""
-            raise SideError(f"--{wanted} not possible here ({problem.reason}){hint}")
+            hint = f" {problem.hint}" if problem.hint else ""
+            raise SideError(f"--{wanted} not possible here ({problem.reason}).{hint}")
         return Choice(wanted)
     preferred = list(dict.fromkeys(settings.preferred_place))
     order = [

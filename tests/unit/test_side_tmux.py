@@ -625,7 +625,7 @@ class OpenAndForkTests(unittest.TestCase):
         tmux = FakeTmux([("%1", "0", "", "/w")])
         with self.assertRaisesRegex(
             SideError,
-            r"^--window not possible here \(tmux cannot open a new OS window\)$",
+            r"^--window not possible here \(tmux cannot open a new OS window\)\.$",
         ):
             self.opening(tmux, place="window")
         self.assertNotIn("split-window", tmux.verbs())

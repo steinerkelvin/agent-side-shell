@@ -841,7 +841,7 @@ class OpenTests(unittest.TestCase):
                 self.assertEqual(
                     err,
                     f"side: {flag} not possible here (a plain terminal window cannot"
-                    f" open {noun})\n",
+                    f" open {noun}).\n",
                 )
                 self.assertEqual((core.started(), started.calls, out), ([], [], ""))
 
@@ -997,7 +997,7 @@ class FlagTests(unittest.TestCase):
         # A flag cannot be had there.
         with self.assertRaisesRegex(
             SideError,
-            r"^--tab not possible here \(no Herdr app window to show it in\)$",
+            r"^--tab not possible here \(no Herdr app window to show it in\)\.$",
         ):
             cli.choose_place(view, "tab")
 
@@ -1020,7 +1020,7 @@ class FlagTests(unittest.TestCase):
     def test_window_is_refused_where_no_os_window_can_be_opened(self):
         with self.assertRaisesRegex(
             SideError,
-            r"^--window not possible here \(the Herdr app cannot open a new OS window\)$",
+            r"^--window not possible here \(the Herdr app cannot open a new OS window\)\.$",
         ):
             cli.choose_place(HerdrViewer(HerdrHost(done), done), "window")
         view = viewer({"SIDE_TERMINAL": "myterm"})

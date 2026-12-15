@@ -553,7 +553,7 @@ class WindowPlaceTests(unittest.TestCase):
                 self.assertRegex(
                     message,
                     r"^side: --window not possible here \((the Herdr app|tmux) cannot"
-                    r" open a new OS window\)\n$",
+                    r" open a new OS window\)\.\n$",
                 )
                 started = [c for c in calls if c[:2] in (("hc", "run"),)]
                 self.assertEqual(started, [])
