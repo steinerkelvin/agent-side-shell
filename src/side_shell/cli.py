@@ -842,6 +842,8 @@ def can_reopen(viewer: Viewer) -> bool:
         and "window" in viewer.places
         and not backends.no_window(viewer)
         and place_problem(viewer, "window") is None
+        # A terminal that is named but not installed would be refused.
+        and getattr(viewer, "startable", lambda: True)()
     )
 
 

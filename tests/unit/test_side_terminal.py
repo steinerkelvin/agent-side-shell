@@ -939,8 +939,12 @@ class OpenTests(unittest.TestCase):
                 self.assertEqual((core.started(), started.calls, out), ([], [], ""))
 
     def test_a_shell_already_open_gets_the_line_and_no_second_window(self):
+        # `myterm` stands for a terminal that is installed.
+        installed = mock.patch.object(
+            terminal_backend.TerminalViewer, "startable", lambda self: True
+        )
         for args in ((), ("1",)):
-            with self.subTest(args):
+            with self.subTest(args), installed:
                 core, started, code, out, _ = self.side(
                     *args, live=frozenset({"side-t2"})
                 )
@@ -953,6 +957,16 @@ class OpenTests(unittest.TestCase):
                     " for it this time.\n"
                     "To see it: side 1 --window, or hc attach t9\n",
                 )
+
+    def test_the_window_flag_is_not_named_for_a_terminal_that_is_not_installed(self):
+        self.environ["SIDE_TERMINAL"] = "no-such-terminal-here"
+        _, _, code, out, _ = self.side(live=frozenset({"side-t2"}))
+        self.assertEqual(code, 0)
+        self.assertEqual(
+            out,
+            "side shell 1 is already running (t9). side did not open a window"
+            " for it this time. To see it: hc attach t9\n",
+        )
 
     def test_the_window_flag_is_named_only_where_it_would_open_one(self):
         # No terminal set: `side 1 --window` would be refused, so it is not offered.

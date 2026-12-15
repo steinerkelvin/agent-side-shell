@@ -298,6 +298,15 @@ class TerminalViewer:
             raise SideError(f"{where} names no program: {value!r}")
         return words, where
 
+    def startable(self) -> bool:
+        """Whether the terminal named is a program found here: asked before `side`
+        tells someone that a window can be opened for the asking."""
+        try:
+            words, _ = self.terminal()
+        except SideError:
+            return False
+        return shutil.which(words[0], path=self.environ.get("PATH")) is not None
+
     def command(self, address: str) -> list[str]:
         """The command line that opens a window attached to the terminal."""
         words, _ = self.terminal()
