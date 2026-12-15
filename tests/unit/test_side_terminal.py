@@ -494,6 +494,11 @@ class DetectTests(unittest.TestCase):
             # Installed under its version: only its name says what it is.
             ("/usr/bin/screen-4.9.1", "screen"),
             ("/usr/bin/zellij", None),
+            ("/usr/bin/dtach", None),
+            ("/usr/bin/abduco", None),
+            # An `hc attach` typed in a shell inside another Herdr terminal.
+            ("/usr/bin/herdr-core", None),
+            ("/usr/bin/hc", None),
             ("/usr/sbin/sshd", None),
             ("/usr/lib/sshd-session", None),
             ("/usr/bin/mosh-server", None),
@@ -919,7 +924,7 @@ class OpenTests(unittest.TestCase):
                 self.assertEqual((core.started(), started.calls, out), ([], [], ""))
 
     def test_a_shell_already_open_gets_the_line_and_no_second_window(self):
-        for args in ((), ("1",), ("--window",)):
+        for args in ((), ("1",)):
             with self.subTest(args):
                 core, started, code, out, _ = self.side(
                     *args, live=frozenset({"side-t2"})
@@ -932,6 +937,21 @@ class OpenTests(unittest.TestCase):
                     "side shell 1 is already running (t9). side did not open a window"
                     " for it this time. To see it: hc attach t9\n",
                 )
+
+    def test_window_demanded_for_a_shell_already_open_opens_one(self):
+        core, started, code, out, _ = self.side("--window", live=frozenset({"side-t2"}))
+        self.assertEqual(code, 0)
+        self.assertEqual(core.started(), [])
+        self.assertEqual(len(started.calls), 1)
+        self.assertEqual(out, "side shell 1 (t9) opened in a new myterm window.\n")
+
+    def test_a_demanded_window_that_fails_is_an_error(self):
+        core, _, code, out, err = self.side("--window", code=1)
+        self.assertEqual(code, 1)
+        # The shell had started and is kept, with the command that attaches it.
+        self.assertEqual(core.started(), ["side-t2"])
+        self.assertIn("hc attach t9", out)
+        self.assertIn("--window not possible here (myterm exited at once", err)
 
     def test_new_beside_an_open_one_opens_a_window_for_the_new_one(self):
         core, started, _, _, _ = self.side("new", live=frozenset({"side-t2"}))
@@ -1097,7 +1117,9 @@ class FlagTests(unittest.TestCase):
         ):
             cli.choose_place(HerdrViewer(HerdrHost(done), done), "window")
         view = viewer({"SIDE_TERMINAL": "myterm"})
-        self.assertEqual(cli.choose_place(view, "window"), cli.Choice("window"))
+        self.assertEqual(
+            cli.choose_place(view, "window"), cli.Choice("window", demanded=True)
+        )
 
     def test_two_places_are_an_error(self):
         for argv in (
@@ -1120,7 +1142,7 @@ class FlagTests(unittest.TestCase):
             from side_shell import cfork
 
             cfork.main()
-            self.assertEqual(sys.argv[1:], ["fork", "--tab", "--no-window"])
+            self.assertEqual(sys.argv[1:], ["fork", "--no-window"])
 
     def test_cfork_takes_any_place_flag_in_place_of_the_tab(self):
         for flag in ("--right", "--down", "--window"):

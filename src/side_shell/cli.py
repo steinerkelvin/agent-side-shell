@@ -1,6 +1,7 @@
 """Open a watched zsh beside the calling Herdr agent and report what ran in it."""
 
 import argparse
+import dataclasses
 from dataclasses import dataclass
 from importlib import resources
 import itertools
@@ -58,8 +59,8 @@ side fork [--notify] [PROMPT] [-- CLAUDE-ARGS]
               With --notify, Herdr tells the agent when the fork cannot go on by
               itself: blocked, failed or exited. Without it the agent hears nothing.
               tmux and kitty have no such notice: --notify there prints a line
-              saying so. `cfork` is short for `side fork --tab`; a place flag
-              replaces the --tab: `cfork --window` is `side fork --window`.
+              saying so. `cfork` is `side fork` with a tab tried first; a place
+              flag demands that place: `cfork --window` is `side fork --window`.
 
 Places. With side, side new, side N or side fork, one of these says where it opens:
 --right       A pane to the right.
@@ -574,12 +575,14 @@ class Choice:
     `place` is None when no view can be opened. `window` is False when the Viewer has
     no window at all, so nothing can be found or focused in it either. `notes` are the
     lines printed before the one that says where the shell is, when a view is opened
-    (or none is): the places passed over, and why.
+    (or none is): the places passed over, and why. `demanded`: a flag named the place,
+    so not getting it is an error.
     """
 
     place: Place | None
     window: bool = True
     notes: tuple[str, ...] = ()
+    demanded: bool = False
 
 
 def cannot(viewer: Viewer, place: Place) -> str:
@@ -644,7 +647,7 @@ def choose_place(
         if problem := place_problem(viewer, wanted):
             hint = f" {problem.hint}" if problem.hint else ""
             raise SideError(f"--{wanted} not possible here ({problem.reason}).{hint}")
-        return Choice(wanted)
+        return Choice(wanted, demanded=True)
     preferred = list(dict.fromkeys(settings.preferred_place))
     order = [
         *preferred,
@@ -773,16 +776,21 @@ def attach(
             )
 
     if not getattr(viewer, "finds_views", True):
-        # Opened only for a terminal this run started: for one already running, `side`
-        # cannot tell whether a window shows it, and a second one is not opened. A
-        # window that fails to open leaves the terminal running.
-        if choice.place is None or not started:
+        # Opened for a terminal this run started, or when a flag demands the window:
+        # for one already running, `side` cannot tell whether a window shows it, and
+        # does not open a second one unasked. A window that fails to open leaves the
+        # terminal running; that is an error only when a flag demanded the window.
+        if choice.place is None or not (started or choice.demanded):
             no_view()
             return
         try:
             viewer.show(address, choice.place)
         except SideError as error:
             no_view((*choice.notes, f"No window opened: {error}."))
+            if choice.demanded:
+                raise SideError(
+                    f"--{choice.place} not possible here ({error})."
+                ) from error
             return
         say(f"{named} opened {viewer.opened(choice.place)}.")
         return
@@ -967,6 +975,11 @@ def fork_argv(session: dict, prompt: str | None, extra: list[str]) -> list[str]:
     return argv
 
 
+# The place a fork tries before the config file's and the built-in order, when no flag
+# demands one. `cfork` sets it to a tab.
+FORK_FIRST: Place | None = None
+
+
 def fork(
     prompt: str | None,
     extra: list[str],
@@ -991,6 +1004,10 @@ def fork(
     # A bad Viewer, or a place it cannot open, is found before the session starts, not
     # after, when nothing shows it.
     viewer = current_viewer(host)
+    if place is None and FORK_FIRST:
+        settings = dataclasses.replace(
+            settings, preferred_place=(FORK_FIRST, *settings.preferred_place)
+        )
     where = choose_place(viewer, place, settings, no_window)
     # A peer, not a worker: it outlives the agent, and unless asked the Host types no
     # notes about it into the agent's terminal.

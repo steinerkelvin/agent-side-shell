@@ -1,7 +1,9 @@
-"""`cfork` is short for `side fork --tab`: a copy of the agent's Claude session in a new tab.
+"""`cfork` is `side fork` with a tab tried first: a copy of the agent's Claude session.
 
-Another place flag (`--right`, `--down`, `--window`) takes the place of the tab.
-`--no-window` and everything else are passed on as they are.
+The tab is a preference, not a demand: where no tab can be opened (a plain terminal
+window), the fork goes to the next place that works, with a line saying the tab was
+passed over. A place flag (`--right`, `--down`, `--tab`, `--window`) is a demand, as it
+is for `side fork`. `--no-window` and everything else are passed on as they are.
 """
 
 import sys
@@ -10,14 +12,12 @@ from side_shell import cli
 
 
 def main() -> int:
-    # One place a call: a place flag given here takes the place of the tab. What
-    # follows `--` is Claude's.
-    ours = sys.argv[1:]
-    ours = ours[: ours.index("--")] if "--" in ours else ours
-    given = any(arg in cli.PLACE_FLAGS for arg in ours)
-    place = [] if given else ["--tab"]
-    sys.argv[1:] = ["fork", *place, *sys.argv[1:]]
-    return cli.main()
+    sys.argv[1:] = ["fork", *sys.argv[1:]]
+    cli.FORK_FIRST = "tab"
+    try:
+        return cli.main()
+    finally:
+        cli.FORK_FIRST = None
 
 
 if __name__ == "__main__":

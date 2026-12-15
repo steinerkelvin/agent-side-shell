@@ -42,9 +42,10 @@ HOW_TO_SET = (
 )
 # Programs that run a terminal of their own without being a window on a display: an
 # attach command under one of these is not shown by a terminal `side` can start.
-NOT_WINDOWS = frozenset(
-    {"tmux", "screen", "zellij", "sshd", "sshd-session", "mosh-server"}
-)
+NOT_WINDOWS = frozenset({
+    "tmux", "screen", "zellij", "dtach", "abduco", "sshd", "sshd-session",
+    "mosh-server", "hc", "herdr", "herdr-core",
+})  # fmt: skip
 # What Linux adds to /proc/PID/exe when the program's file was replaced or removed.
 DELETED = " (deleted)"
 # How far up from the attach command a terminal emulator is looked for.

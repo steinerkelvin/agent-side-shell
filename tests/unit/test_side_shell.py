@@ -656,11 +656,34 @@ class ForkTests(OpenTests):
     def test_cfork_window_is_side_fork_window_not_both(self):
         with (
             mock.patch.object(cli, "main", return_value=0) as side,
+            mock.patch.object(cli, "FORK_FIRST", None),
             mock.patch.object(sys, "argv", ["cfork", "--window", "carry on"]),
         ):
             self.assertEqual(cfork.main(), 0)
             self.assertEqual(sys.argv[1:], ["fork", "--window", "carry on"])
         side.assert_called_once()
+
+    def test_the_tab_of_cfork_is_tried_first_and_is_not_a_demand(self):
+        # Only a window can be opened: the tab is passed over with a line, not refused.
+        viewer = mock.Mock(places=("window",))
+        viewer.name = "a plain terminal window"
+        seen: list[tuple] = []
+
+        def choose(viewer, wanted, settings, no_window):
+            seen.append((wanted, settings.preferred_place))
+            raise cli.SideError("stop here")
+
+        self.prompt()
+        with (
+            mock.patch.object(cli, "FORK_FIRST", None),
+            mock.patch.object(cli, "current_viewer", lambda host: viewer),
+            mock.patch.object(cli, "choose_place", choose),
+            mock.patch.object(cli, "live_address", lambda name: None),
+            mock.patch.object(sys, "argv", ["cfork"]),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            self.assertEqual(cfork.main(), 1)
+        self.assertEqual(seen, [(None, ("tab",))])
 
     def test_direnv_must_have_found_a_file_and_allow_it(self):
         def status(found: object) -> mock.Mock:

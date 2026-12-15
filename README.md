@@ -18,8 +18,9 @@ app can also show the side shell in a new window of a plain terminal, such as Gh
 nix profile add github:steinerkelvin/agent-side-shell
 ```
 
-This installs `side` and a shorthand, `cfork`, for `side fork --tab`. A place flag given to `cfork`
-takes the place of the `--tab`: `cfork --down` is `side fork --down`, and `cfork --window` is
+This installs `side` and a shorthand, `cfork`: `side fork` with a tab tried first. Where no tab can
+be opened, the fork goes to the next place that works. A place flag given to `cfork` demands that
+place, as for `side fork`: `cfork --down` is `side fork --down`, and `cfork --window` is
 `side fork --window`. `--no-window` is passed on. The package also puts zsh, direnv and jq on
 `side`'s search path after your own copies. The side shell is always zsh, and it loads your normal
 `~/.zshrc` first.
@@ -385,8 +386,8 @@ the terminal, the first found, by process id, is used.
 
 To find the emulator, `side` walks up the parents of the client. The emulator is the first
 ancestor whose controlling terminal differs from the client's. It is refused when it is tmux,
-screen, zellij, sshd, sshd-session or mosh-server, or when it has neither `DISPLAY` nor
-`WAYLAND_DISPLAY` in its environment. The result is turned into a program that can be started: Nix
+screen, zellij, dtach, abduco, a Herdr program (`hc`, `herdr`, `herdr-core`), sshd, sshd-session
+or mosh-server, or when it has neither `DISPLAY` nor `WAYLAND_DISPLAY` in its environment. The result is turned into a program that can be started: Nix
 wraps programs as `.name-wrapped`, so the plain name is used when it is on `PATH`, and otherwise
 the path of the executable. A terminal whose program file was replaced while it runs (an upgrade)
 gets the plain name too, or the new file at the same path; when neither exists, detection found
@@ -401,17 +402,18 @@ nothing set, with the first line changed to say that detection found nothing:
 window not possible here (detect found no terminal that shows t2).
 ```
 
-A new terminal gets the window only for a run that starts a shell. `side` cannot ask a plain
+Without `--window`, a window is opened only for a run that starts a shell. `side` cannot ask a plain
 terminal what it shows, so it cannot tell whether a window for a running shell is still open. A
 second `side`, or `side N` for a running shell, only prints the attach command line shown under
-Places, with or without `--window`. Only a run that starts a shell opens a window: `side` or `side
-N` when that shell is not running, `side new`, or `side fork`. If the terminal cannot be started,
-or exits with an error within half a second, the side shell keeps running and `side` prints one
+Places. A window is opened by a run that starts a shell (`side` or `side N` when that shell is not
+running, `side new`, `side fork`) or by `--window`, which opens one for a running shell too. If
+the terminal cannot be started, or exits with an error within half a second, the side shell keeps
+running, and with `--window` the run ends with an error. In both cases `side` prints one
 line saying what failed, then the attach command.
 
 A plain terminal can open nothing but a window. `--right`, `--down` and `--tab` are refused here
-with one line. `cfork` has `--tab` as its default, so here type `cfork --window`. Plain `side` and
-`--window` open a window. `--no-window` opens none for that call and only prints the command.
+with one line. Plain `side`, plain `cfork` and `--window` open a window; `cfork` first prints a
+line saying the tab was passed over. `--no-window` opens none for that call and only prints the command.
 Without a display, as in ssh or mosh, nothing is opened, and `side` prints:
 
 ```
@@ -439,9 +441,7 @@ preferred_place = ["down", "right", "tab"]
 
 `SIDE_TERMINAL` wins over `terminal`. `TERMINAL` does not: it is a general setting that other
 programs read too, so the file's `terminal` comes first. The other keys have no variable. How
-`open_window` and `preferred_place` work is under Places. Like any window here, `--window` opens
-one only for a run that starts a shell: for a shell already running, use `side new --window` or
-the attach command. A key `side` does not know is ignored. A file that is not valid TOML, or a
+`open_window` and `preferred_place` work is under Places. A key `side` does not know is ignored. A file that is not valid TOML, or a
 value of the wrong type, stops `side`, `side new`, `side N` and `side fork` with one line naming
 the file and the key, before anything starts.
 
@@ -545,7 +545,8 @@ tried was not tried.
   sets. Name the terminal with `SIDE_TERMINAL`, `terminal` in the config file or `TERMINAL`, or
   use the value `detect`. `detect` is one step: it needs an `hc attach <the agent's terminal>`
   running now, and finds nothing for a terminal that no window shows. The window is never found
-  again: a side shell already running only gets the attach command, even if its window was closed.
+  again: a side shell already running only gets the attach command, even if its window was closed,
+  unless you pass `--window`, which opens another.
   Tried for real on a virtual X display with an isolated Herdr core: kitty 0.49 and Ghostty 1.4.0
   each opened a window that ran `hc attach` on the side shell, when named with `SIDE_TERMINAL` or
   in the config file. For kitty the test also saw the shell's output in the window; for Ghostty
@@ -555,8 +556,8 @@ tried was not tried.
   program names. Not tried: Wayland, a real desktop, `i3-sensible-terminal`, the `{}` placeholder
   with a real terminal, and a multiplexer or ssh login as the thing `detect` must refuse (that is
   only covered by unit tests with a made-up `/proc`). Only the programs listed under detect are
-  refused: an `hc attach` typed in a shell inside another Herdr terminal, or run under dtach or
-  abduco, can make `detect` take the Herdr core or that program for the terminal.
+  refused: an `hc attach` run under another program that keeps a terminal of its own can make
+  `detect` take that program for the terminal.
 - Claude Code only. The hook, the session lookup for `side fork` and the plugin are built around
   it.
 - `side` finds the agent by its terminal, and a terminal can outlive the session in it. Two checks
@@ -597,9 +598,7 @@ tried was not tried.
   from the agent's terminal overwrites that record; unset `HC_TERMINAL_ID`
   (`TMUX_PANE` on tmux, `KITTY_WINDOW_ID` on kitty) for such a call.
   Quitting Claude in the fork closes its pane. An agent that starts a fork cannot pass
-  `--permission-mode auto`. `cfork` is `side fork --tab`, and a plain terminal window cannot open
-  a tab, so there it needs `cfork --window`.
-- Herdr app: `--right`, `--down` and `--tab` go through `herdr-app do terminal.keep --place`, which
+  `--permission-mode auto`.- Herdr app: `--right`, `--down` and `--tab` go through `herdr-app do terminal.keep --place`, which
   the app's own command list says takes right, down and tab. The place options and the rule that
   an app which does not show the agent's terminal counts as absent were not run against a live app
   window. They were tested with unit tests and with a stand-in for `herdr-app`: one that says it
