@@ -387,9 +387,27 @@ def spool_record(spool: Path, record: dict, suffix: str = "") -> Path:
 # Runs "$@" and, if it fails, leaves why in $SIDE_FAILED: what was being sent, then
 # what the command said. The record appears whole under its final name. The files in
 # $SIDE_CLAIMED, one per line, go with the message: delivered, they are removed;
-# not, they get their old names back.
-DELIVER = """err=$("$@" 2>&1 >/dev/null)
+# not, they get their old names back. A Host may hold the message for hours: while it
+# does, the files are touched now and then, so that a claim reads as abandoned only
+# when this has died.
+DELIVER = """keep=
+if [ -n "${SIDE_CLAIMED-}" ]; then
+  (
+    trap 'kill "$nap" 2>/dev/null; exit 0' TERM
+    while :; do
+      sleep "${SIDE_KEEP_SECONDS:-600}" & nap=$!
+      wait "$nap"
+      kill -0 $$ 2>/dev/null || exit 0
+      printf '%s\\n' "$SIDE_CLAIMED" | while IFS= read -r f; do
+        [ -n "$f" ] && touch -c -- "$f"
+      done
+    done
+  ) &
+  keep=$!
+fi
+err=$("$@" 2>&1 >/dev/null)
 code=$?
+[ -n "$keep" ] && kill "$keep" 2>/dev/null
 printf '%s\\n' "${SIDE_CLAIMED-}" | while IFS= read -r f; do
   [ -n "$f" ] || continue
   if [ $code -eq 0 ]; then rm -f -- "$f"; else mv -f -- "$f" "${f%.claimed}"; fi

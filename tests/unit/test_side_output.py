@@ -456,6 +456,23 @@ class CommandTests(unittest.TestCase):
             [p.name for p in self.spool(1).iterdir()], ["7.0.json.claimed"]
         )
 
+    def test_a_held_send_keeps_its_claims_fresh(self):
+        # A claim that looks old is taken back by the digest: a send still held must
+        # not look old, or its message would be shown and then typed as well.
+        kept = self.spool(1) / "5.0.json.claimed"
+        kept.write_text("{}")
+        os.utime(kept, (0, 0))
+        with mock.patch.dict(os.environ, {"SIDE_KEEP_SECONDS": "0.1"}):
+            held = cli.run_detachable(
+                "sleep", "1", grace=0.05, failed=self.spool(1) / "tell-failed.1",
+                what="x", claimed=[kept],
+            )  # fmt: skip
+        self.assertIsNone(held)
+        time.sleep(0.5)
+        self.assertGreater(kept.stat().st_mtime, time.time() - 60)
+        time.sleep(1)
+        self.assertFalse(kept.exists())
+
     def test_undelivered_claimed_files_get_their_names_back(self):
         failed = self.spool(1) / "tell-failed.1"
         kept = self.spool(1) / "5.0.json.claimed"
