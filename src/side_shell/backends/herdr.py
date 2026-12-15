@@ -4,6 +4,7 @@ from collections.abc import Mapping, Sequence
 import json
 import os
 import shlex
+import subprocess
 
 from side_shell.backends import (
     PANE_PLACES,
@@ -76,6 +77,14 @@ class HerdrHost:
         if result.returncode != 0:
             raise SideError(result.stderr.strip() or "hc run failed")
         return json.loads(result.stdout)["address"]
+
+    def stop(self, address: str) -> None:
+        # Ended, then taken off the list of finished terminals.
+        for verb in ("kill", "rm"):
+            try:
+                self.run("hc", verb, address)
+            except (OSError, subprocess.SubprocessError):
+                return
 
     def lookup(self, name: str) -> Terminal | None:
         try:

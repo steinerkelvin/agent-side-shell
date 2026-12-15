@@ -122,6 +122,11 @@ class Host(Protocol):
         """
         ...
 
+    def stop(self, address: str) -> None:
+        """End a terminal this run has just started, when the place a flag demanded
+        for it could not be had. Best effort: nothing is raised."""
+        ...
+
     def lookup(self, name: str) -> Terminal | None:
         """The terminal of that name or address; None when the Host can't say."""
         ...

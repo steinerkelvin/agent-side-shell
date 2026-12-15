@@ -397,6 +397,8 @@ class Remote:
 
 class KittyHost(Remote):
     name = "kitty"
+    # A new window is put in its place the moment it starts (see TmuxHost).
+    places_at_start = True
     # kitty cannot see a draft in the agent's input box, so a message typed into it
     # would be appended to the draft and submitted with it. Nothing here holds one.
     # Nor does kitty tell anyone when a window's program blocks, fails or exits.
@@ -471,6 +473,12 @@ class KittyHost(Remote):
                 f"kitty @ launch failed: {result.stderr.strip() or result.returncode}"
             )
         return window
+
+    def stop(self, address: str) -> None:
+        try:
+            self.remote("close-window", "--match", f"id:{address}")
+        except (OSError, subprocess.SubprocessError, SideError):
+            pass
 
     def lookup(self, name: str) -> Terminal | None:
         # An address (the window id) or a name (its user variable).

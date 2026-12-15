@@ -249,6 +249,23 @@ class TmuxSideShellTests(unittest.TestCase):
             f"side shell 1 ({shell}) opened below in tmux.\n",
         )
 
+    def test_a_split_tmux_refuses_gives_way_to_the_next_place(self):
+        # Two rows cannot be split one above the other; tmux says so only when asked.
+        self.tmux.run("resize-window", "-t", "agent", "-x", "200", "-y", "2")
+        self.write_config('preferred_place = ["down"]\n')
+        done = self.cli()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        first, second = done.stdout.splitlines()
+        self.assertRegex(first, r"^down not possible here \(.+\)\.$")
+        self.assertEqual(
+            second, f"side shell 1 ({self.shell_pane()}) opened to the right in tmux."
+        )
+        # A flag is a demand: refused, and no pane is left behind.
+        panes = len(self.panes_of("agent"))
+        done = self.cli("new", "--down")
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertEqual(len(self.panes_of("agent")), panes)
+
     def write_config(self, text: str) -> None:
         folder = Path(self.tmux.root / "home" / ".config" / "side")
         folder.mkdir(parents=True, exist_ok=True)

@@ -167,7 +167,8 @@ passed over. There is no environment variable for the place.
 **Skip lines.** When `side` passes over a place, it prints one line before the line that says where
 the shell opened. It does so when the place was named in `preferred_place`, and when the reason
 depends on the moment: kitty's layout, no terminal set for a window, a terminal value that cannot
-be used, or `detect` finding nothing. A place that a setup can never do is passed over in silence
+be used, `detect` finding nothing, or tmux or kitty refusing the place as the shell starts (a pane
+too small to split). A place that a setup can never do is passed over in silence
 when only the built-in order asked for it. Places with the same reason share a line:
 
 ```
@@ -408,8 +409,9 @@ second `side`, or `side N` for a running shell, only prints the attach command l
 Places. A window is opened by a run that starts a shell (`side` or `side N` when that shell is not
 running, `side new`, `side fork`) or by `--window`, which opens one for a running shell too. If
 the terminal cannot be started, or exits with an error within half a second, the side shell keeps
-running, and with `--window` the run ends with an error. In both cases `side` prints one
-line saying what failed, then the attach command.
+running and `side` prints one line saying what failed, then the attach command. With `--window`
+that is an error instead: a shell this run started is ended again, and one that was already
+running is left as it was.
 
 A plain terminal can open nothing but a window. `--right`, `--down` and `--tab` are refused here
 with one line. Plain `side`, plain `cfork` and `--window` open a window; `cfork` first prints a
@@ -624,7 +626,8 @@ tried was not tried.
   over Herdr runs `hc attach` with kitty's environment plus the `HC_SESSION`, `HC_SOCKET` and
   `XDG_RUNTIME_DIR` that `side` has, so it reaches the same core as `side`. If kitty's layout
   changes between the check and the launch, the kitty viewer over Herdr can still fail after the
-  shell was started, which leaves the shell running with no window.
+  shell was started. Without a flag that leaves the shell running with no window; with a place
+  flag the shell is ended again.
 - Which viewer shows the agent's Herdr terminal: a kitty window running a bare `hc attach`, which
   asks which terminal to show, names none, so `side` cannot tell what it shows and does not
   guess. `side` cannot see which window has the focus in the Herdr app, so when both show the
@@ -635,9 +638,10 @@ tried was not tried.
   multi-line arrays, dotted keys, a missing file, CRLF line endings, Unicode line separators, a
   value that is not UTF-8, a planted link) and through the real command line in one integration
   test. They replace a symlinked `config.toml` with a plain file. The comment left by `unset` can
-  look stray. Two `side config set` run at the same moment are not locked against each other: the
-  file is never half written, but one of the two changes can be lost. A terminal that fails to
-  start after the shell started leaves the shell running and `side` exits with 0.
+  look stray. Two `side config set` run at the same moment take turns, through a lock on the
+  config folder; an editor saving the file at that moment is not held back by it. A terminal that
+  fails to start after the shell started leaves the shell running and `side` exits with 0, unless
+  `--window` asked for it.
 - The plugin has not been installed from the marketplace or loaded in a live Claude Code session.
   That the digest hook fires on a prompt, and the held-tells band under Herdr, are untested.
 - The Nix package has not been built from this repository yet: `nix build`, `nix flake check` and

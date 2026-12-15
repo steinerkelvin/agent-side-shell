@@ -243,6 +243,16 @@ class TerminalWindowTests(unittest.TestCase):
         got = json.loads(self.core.run("get", address, "--json"))
         self.assertEqual(got["state"], "live")
 
+    def test_a_demanded_window_that_fails_leaves_no_shell(self):
+        # A flag is a demand: the shell the run started is ended again.
+        done = self.run_side("--window", SIDE_TERMINAL="false")
+        self.assertEqual((done.returncode, done.stdout), (1, ""))
+        self.assertEqual(
+            done.stderr,
+            "side: --window not possible here (false exited at once with status 1).\n",
+        )
+        self.assertTrue(wait_for(lambda: not self.shell_started()))
+
     def test_no_display_is_as_before(self):
         environ = {
             key: value

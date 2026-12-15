@@ -948,10 +948,19 @@ class OpenTests(unittest.TestCase):
     def test_a_demanded_window_that_fails_is_an_error(self):
         core, _, code, out, err = self.side("--window", code=1)
         self.assertEqual(code, 1)
-        # The shell had started and is kept, with the command that attaches it.
+        # The shell this run started is ended again: a demand leaves nothing behind.
         self.assertEqual(core.started(), ["side-t2"])
-        self.assertIn("hc attach t9", out)
+        self.assertIn(("hc", "kill", "t9"), core.calls)
+        self.assertEqual(out, "")
         self.assertIn("--window not possible here (myterm exited at once", err)
+
+    def test_a_demanded_window_that_fails_keeps_a_shell_that_was_running(self):
+        core, _, code, _, err = self.side(
+            "--window", code=1, live=frozenset({"side-t2"})
+        )
+        self.assertEqual(code, 1)
+        self.assertNotIn(("hc", "kill", "t9"), core.calls)
+        self.assertIn("--window not possible here", err)
 
     def test_new_beside_an_open_one_opens_a_window_for_the_new_one(self):
         core, started, _, _, _ = self.side("new", live=frozenset({"side-t2"}))
@@ -1075,7 +1084,7 @@ class FlagTests(unittest.TestCase):
         ):
             with self.subTest(view.name):
                 got = cli.choose_place(view, None, config.Settings(), no_window=True)
-                self.assertEqual(got, cli.Choice("right"))
+                self.assertEqual(got, cli.Choice("right", rest=("down", "tab")))
 
     def test_herdr_with_no_window_at_all_lets_no_window_stand(self):
         # No display and no app window: nothing would be opened, as asked.

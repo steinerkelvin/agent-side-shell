@@ -1,6 +1,7 @@
 """Open a watched zsh beside the calling Herdr agent and report what ran in it."""
 
 import argparse
+from collections.abc import Callable
 import dataclasses
 from dataclasses import dataclass
 from importlib import resources
@@ -583,6 +584,9 @@ class Choice:
     window: bool = True
     notes: tuple[str, ...] = ()
     demanded: bool = False
+    # The places after `place` in the order that also looked possible: tried in turn
+    # when the Host refuses `place` as it starts the terminal there.
+    rest: tuple[Place, ...] = ()
 
 
 def cannot(viewer: Viewer, place: Place) -> str:
@@ -663,6 +667,7 @@ def choose_place(
     if backends.no_window(viewer):
         return Choice(None, window=False, notes=(viewer.no_window_note(),))
     skipped: list[tuple[Place, backends.Problem]] = []
+    possible: list[Place] = []
     for place in order:
         if place == "window" and off:
             # The off switch wins over the config's own list; a window the person
@@ -675,9 +680,14 @@ def choose_place(
                 skipped.append((place, backends.Problem(cannot(viewer, place))))
             continue
         if problem := place_problem(viewer, place):
-            skipped.append((place, problem))
+            if not possible:
+                skipped.append((place, problem))
             continue
-        return Choice(place, notes=tuple(skip_lines(skipped)))
+        possible.append(place)
+    if possible:
+        return Choice(
+            possible[0], notes=tuple(skip_lines(skipped)), rest=tuple(possible[1:])
+        )
     notes = skip_lines(skipped)
     if off and "window" in viewer.places and "window" not in preferred:
         notes.append(f"No window opened ({off}).")
@@ -786,11 +796,11 @@ def attach(
         try:
             viewer.show(address, choice.place)
         except SideError as error:
-            no_view((*choice.notes, f"No window opened: {error}."))
             if choice.demanded:
                 raise SideError(
                     f"--{choice.place} not possible here ({error})."
                 ) from error
+            no_view((*choice.notes, f"No window opened: {error}."))
             return
         say(f"{named} opened {viewer.opened(choice.place)}.")
         return
@@ -815,6 +825,53 @@ def attach(
             kept = viewer.show(address, choice.place)
         time.sleep(ATTACH_DELAY_SECONDS)
     raise SideError(f"{address} is running but got no pane; run side again to retry")
+
+
+def start_placed(
+    host: Host, where: Choice, start: Callable[[Place], str]
+) -> tuple[str, Choice]:
+    """Start a terminal in the chosen place; the address, and the choice as it ended.
+
+    A Host that puts a terminal in its place as it starts (tmux, kitty) can refuse the
+    place only then: a pane too small to split, a layout changed since it was looked
+    at. Without a flag, the next place that looked possible is tried, with a line
+    saying which was passed over. A place a flag demanded is not replaced.
+    """
+    try:
+        return start(where.place or "right"), where
+    except SideError as error:
+        if (
+            where.demanded
+            or not where.rest
+            or not getattr(host, "places_at_start", False)
+        ):
+            raise
+        note = f"{where.place} not possible here ({as_reason(str(error))})."
+        following = dataclasses.replace(
+            where,
+            place=where.rest[0],
+            rest=where.rest[1:],
+            notes=(*where.notes, note),
+        )
+        return start_placed(host, following, start)
+
+
+def attach_or_undo(
+    host: Host,
+    address: str,
+    where: Choice,
+    viewer: Viewer,
+    started: bool,
+    what: str,
+) -> None:
+    """attach(); when the place a flag demanded cannot be had after all, a terminal
+    this run started is ended again, so that the demand leaves nothing behind."""
+    try:
+        attach(address, where, viewer, started=started, what=what)
+    except SideError:
+        if started and where.demanded:
+            host.stop(address)
+        raise
 
 
 def open_shell(
@@ -857,10 +914,14 @@ def open_shell(
             f"side: --push applies when a shell is opened; side shell {slot} is open."
         )
     started = address is None
-    address = address or start_shell(
-        terminal, slot, where.place or "right", push, viewer
-    )
-    attach(address, where, viewer, started=started, what=f"side shell {slot}")
+    host = current_host()
+    if address is None:
+        address, where = start_placed(
+            host,
+            where,
+            lambda place: start_shell(terminal, slot, place, push, viewer),
+        )
+    attach_or_undo(host, address, where, viewer, started, f"side shell {slot}")
 
 
 def read_hook() -> dict:
@@ -1011,15 +1072,19 @@ def fork(
     where = choose_place(viewer, place, settings, no_window)
     # A peer, not a worker: it outlives the agent, and unless asked the Host types no
     # notes about it into the agent's terminal.
-    address = host.start(
-        fork_name(terminal, slot),
-        fork_argv(session, prompt, extra),
-        parent=terminal,
-        cwd=session["cwd"],
-        notify=notify,
-        place=where.place or "right",
+    address, where = start_placed(
+        host,
+        where,
+        lambda place: host.start(
+            fork_name(terminal, slot),
+            fork_argv(session, prompt, extra),
+            parent=terminal,
+            cwd=session["cwd"],
+            notify=notify,
+            place=place,
+        ),
     )
-    attach(address, where, viewer, started=True, what=f"fork {slot}")
+    attach_or_undo(host, address, where, viewer, True, f"fork {slot}")
     return 0
 
 

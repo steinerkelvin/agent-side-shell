@@ -10,8 +10,10 @@ and `side config unset` change the file one line at a time, so that its comments
 the rest of it stay as written (see `edited`).
 """
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
+import contextlib
+import fcntl
 import os
 from pathlib import Path
 import tempfile
@@ -319,6 +321,34 @@ def change(environ: Mapping[str, str], key: str, word: str | None) -> str:
         except ValueError as error:
             raise SideError(f"`{key}` must be {error}") from error
     where = path(environ)
+    if value is None and not where.parent.is_dir():
+        return f"{key} is not set in {where}; nothing changed."
+    # Read, edit and replace as one step: a second `side config` waits for this one,
+    # so neither writes over what the other has just changed.
+    with locked(where):
+        return change_locked(where, key, value)
+
+
+@contextlib.contextmanager
+def locked(where: Path) -> Iterator[None]:
+    """Hold the lock on the settings file's folder. The folder itself is locked, not
+    the file, which each change replaces with a new one, and no lock file is left."""
+    where.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        lock = os.open(where.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    except OSError as error:
+        raise SideError(
+            f"{where}: cannot lock it: {error.strerror or error}; nothing changed"
+        ) from error
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(lock)
+
+
+def change_locked(where: Path, key: str, value: object) -> str:
+    """The edit itself, with the lock held (see change)."""
     try:
         text = where.read_bytes().decode("utf-8")
     except FileNotFoundError:

@@ -685,6 +685,46 @@ class ForkTests(OpenTests):
             self.assertEqual(cfork.main(), 1)
         self.assertEqual(seen, [(None, ("tab",))])
 
+    def test_a_place_refused_at_the_start_gives_way_to_the_next(self):
+        # tmux and kitty put a terminal in its place as it starts, and can refuse then.
+        host = mock.Mock(places_at_start=True)
+        tried: list[str] = []
+
+        def start(place: str) -> str:
+            tried.append(place)
+            if place != "tab":
+                raise cli.SideError("No space for new pane.")
+            return "%9"
+
+        where = cli.Choice("down", rest=("right", "tab"))
+        address, ended = cli.start_placed(host, where, start)
+        self.assertEqual((address, tried), ("%9", ["down", "right", "tab"]))
+        self.assertEqual(ended.place, "tab")
+        self.assertEqual(
+            ended.notes,
+            (
+                "down not possible here (no space for new pane).",
+                "right not possible here (no space for new pane).",
+            ),
+        )
+
+    def test_a_place_a_flag_demanded_is_not_replaced(self):
+        host = mock.Mock(places_at_start=True)
+        start = mock.Mock(side_effect=cli.SideError("No space for new pane."))
+        where = cli.Choice("down", demanded=True)
+        with self.assertRaisesRegex(cli.SideError, "No space"):
+            cli.start_placed(host, where, start)
+        start.assert_called_once_with("down")
+
+    def test_a_host_that_starts_without_a_place_is_asked_once(self):
+        # Herdr starts the terminal first and places it after: a start that fails
+        # there has nothing to do with the place.
+        host = mock.Mock(places_at_start=False)
+        start = mock.Mock(side_effect=cli.SideError("hc run failed"))
+        with self.assertRaisesRegex(cli.SideError, "hc run failed"):
+            cli.start_placed(host, cli.Choice("right", rest=("down", "tab")), start)
+        start.assert_called_once_with("right")
+
     def test_direnv_must_have_found_a_file_and_allow_it(self):
         def status(found: object) -> mock.Mock:
             reply = json.dumps({"state": {"foundRC": found}})

@@ -332,5 +332,32 @@ open_window = "not this one"
             self.change("later", None)
 
 
+class LockTests(unittest.TestCase):
+    def test_a_second_writer_waits_for_the_first(self):
+        import fcntl
+
+        with tempfile.TemporaryDirectory() as tmp:
+            where = Path(tmp, "side", "config.toml")
+            with config.locked(where):
+                other = os.open(where.parent, os.O_RDONLY | os.O_DIRECTORY)
+                try:
+                    with self.assertRaises(BlockingIOError):
+                        fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                finally:
+                    os.close(other)
+            # Free again once the first is done, and nothing but the folder was made.
+            with config.locked(where):
+                pass
+            self.assertEqual(os.listdir(where.parent), [])
+
+    def test_two_changes_one_after_the_other_both_stay(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            environ = {"XDG_CONFIG_HOME": tmp}
+            config.change(environ, "terminal", "newterm")
+            config.change(environ, "open_window", "false")
+            got = config.load(environ)
+            self.assertEqual((got.terminal, got.open_window), ("newterm", False))
+
+
 if __name__ == "__main__":
     unittest.main()

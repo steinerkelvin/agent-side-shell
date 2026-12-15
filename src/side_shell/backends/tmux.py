@@ -22,6 +22,7 @@ import hashlib
 import os
 import re
 import shlex
+import subprocess
 
 from side_shell.backends import (
     PANE_PLACES,
@@ -69,6 +70,9 @@ def type_argv(pane: str, text: str) -> list[str]:
 
 class TmuxHost:
     name = "tmux"
+    # A new pane is put in its place the moment it starts, so a place tmux refuses
+    # then (a pane too small to split) is known only from the start failing.
+    places_at_start = True
     # tmux cannot see a draft in the agent's input box, so a message typed into it
     # would be appended to the draft and submitted with it. Nothing here holds one.
     # Nor does tmux tell a pane's parent when a terminal blocks, fails or exits.
@@ -133,6 +137,12 @@ class TmuxHost:
             self.run("tmux", "kill-pane", "-t", pane)
             raise SideError(named.stderr.strip() or "tmux could not name the pane")
         return pane
+
+    def stop(self, address: str) -> None:
+        try:
+            self.run("tmux", "kill-pane", "-t", address)
+        except (OSError, subprocess.SubprocessError):
+            pass
 
     def lookup(self, name: str) -> Terminal | None:
         # An address or a name. `list-panes -a` asks every session of the server.
