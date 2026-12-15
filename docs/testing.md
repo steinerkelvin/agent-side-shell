@@ -341,7 +341,7 @@ priv env HC_TERMINAL_ID="$A3" SIDE_VIEWER=terminal SIDE_TERMINAL=detect side new
 side shell 2 (t12) opened in a new Ghostty window.
 side shell 3 (t13) opened in a new Ghostty window.
 side shell 8 (t14) opened in a new kitty window.
-window not possible here (detect found no terminal that shows t3).
+window not possible here (detect found no `hc attach t3` running; a bare `hc` does not say which terminal it shows).
 Set one with `side config set terminal <program>`, the SIDE_TERMINAL or TERMINAL variable, or the value detect.
 side shell 1 (t15) started with no window. Attach it with:
 hc attach t15

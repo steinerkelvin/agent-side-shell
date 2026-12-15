@@ -327,8 +327,8 @@ class TerminalWindowTests(unittest.TestCase):
         printed = self.side(SIDE_TERMINAL="detect")
         self.no_window(
             printed,
-            f"window not possible here (detect found no terminal that shows"
-            f" {self.agent}).",
+            f"window not possible here (detect found no `hc attach {self.agent}`"
+            " running; a bare `hc` does not say which terminal it shows).",
             HOW_TO_SET,
         )
         self.assertEqual(self.display.processes(), [])

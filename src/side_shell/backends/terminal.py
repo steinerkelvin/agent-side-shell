@@ -260,6 +260,21 @@ class TerminalViewer:
             raise self.found
         return self.found
 
+    def nothing_detected(self, agent: str) -> str:
+        """Why detect found no terminal: what it looked for, so that the person (or an
+        agent reading the line) need not go and find out."""
+        attach = self.host.attach_hint(agent)
+        if any(attach_clients(self.host, agent, self.environ, Path("/proc"))):
+            return (
+                f"detect found `{attach}` running, but not under a terminal program"
+                " on a display"
+            )
+        bare = attach.split()[0]
+        return (
+            f"detect found no `{attach}` running; a bare `{bare}` does not say which"
+            " terminal it shows"
+        )
+
     def find_terminal(self) -> tuple[list[str], str]:
         value, source = config.terminal_setting(self.config(), self.environ)
         if value is None:
@@ -271,7 +286,7 @@ class TerminalViewer:
             agent = self.host.agent_terminal()
             program = detect(self.host, agent, self.environ)
             if program is None:
-                raise NoTerminal(f"detect found no terminal that shows {agent}")
+                raise NoTerminal(self.nothing_detected(agent))
             self.detected = True
             return [program], f"{where} = {DETECT}"
         try:

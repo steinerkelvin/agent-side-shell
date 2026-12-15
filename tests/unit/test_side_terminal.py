@@ -314,19 +314,34 @@ class TerminalChoiceTests(unittest.TestCase):
             view = viewer({"SIDE_TERMINAL": "detect"})
             self.assertEqual(view.command("t9"), [program, "-e", "hc", "attach", "t9"])
 
-    def test_detect_that_finds_nothing_is_as_nothing_set_and_says_so(self):
-        with (
-            mock.patch.dict(os.environ, {"HC_TERMINAL_ID": "t2", "SIDE_OWNER": ""}),
-            mock.patch.object(terminal_backend, "detect", return_value=None),
+    def test_detect_that_finds_nothing_is_as_nothing_set_and_says_why(self):
+        for clients, reason in (
+            # A terminal opened with a bare `hc`: nothing names the agent's terminal.
+            (
+                [],
+                "detect found no `hc attach t2` running; a bare `hc` does not say"
+                " which terminal it shows",
+            ),
+            # The attach command runs, under tmux or over ssh.
+            (
+                [102],
+                "detect found `hc attach t2` running, but not under a terminal"
+                " program on a display",
+            ),
         ):
-            view = viewer({"SIDE_TERMINAL": "detect"}, terminal="kitty")
-            self.assertEqual(
-                view.place_problem("window"),
-                backends.Problem(
-                    "detect found no terminal that shows t2",
-                    terminal_backend.HOW_TO_SET,
+            with (
+                self.subTest(clients),
+                mock.patch.dict(os.environ, {"HC_TERMINAL_ID": "t2", "SIDE_OWNER": ""}),
+                mock.patch.object(terminal_backend, "detect", return_value=None),
+                mock.patch.object(
+                    terminal_backend, "attach_clients", return_value=clients
                 ),
-            )
+            ):
+                view = viewer({"SIDE_TERMINAL": "detect"}, terminal="kitty")
+                self.assertEqual(
+                    view.place_problem("window"),
+                    backends.Problem(reason, terminal_backend.HOW_TO_SET),
+                )
 
     def test_terminal_detect_is_a_program_like_any_other(self):
         # TERMINAL is read by other programs too: there `detect` is only a name.

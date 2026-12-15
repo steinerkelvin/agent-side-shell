@@ -411,8 +411,13 @@ When there is no such client, or no emulator can be established, the result is t
 nothing set, with the first line changed to say that detection found nothing:
 
 ```
-window not possible here (detect found no terminal that shows t2).
+window not possible here (detect found no `hc attach t2` running; a bare `hc` does not say which terminal it shows).
 ```
+
+A terminal you opened with a bare `hc` and picked the agent in is such a case: its command line
+names no terminal, so `detect` cannot tell what it shows. Name the terminal program instead, for
+example `side config set terminal ghostty`. When the attach command is running but not under a
+terminal program on a display (under tmux, or over ssh), the line says that instead.
 
 Without `--window`, a window is opened only for a run that starts a shell. `side` cannot ask a plain
 terminal what it shows, so it cannot tell whether a window for a running shell is still open. A
