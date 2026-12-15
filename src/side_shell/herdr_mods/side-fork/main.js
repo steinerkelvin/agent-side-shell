@@ -14,7 +14,8 @@ import { checking, closeOverlay, exec, focused, hc, home, notify, props } from "
 
 // Local addresses are bare ("t7s"); another machine's carry a "<machine>/" prefix.
 export function forkTarget(p, f) {
-  const terminal = p?.terminal ?? f?.terminal ?? null;
+  // A pane may show another terminal in place of its own (`terminal.show`): that one is meant.
+  const terminal = p?.terminal ?? f?.shown ?? f?.terminal ?? null;
   if (!terminal) return { error: "Focus a terminal first." };
   if (terminal.includes("/")) return { error: "A fork only works on this machine." };
   return { terminal, cwd: p?.cwd ?? f?.cwd ?? null };
