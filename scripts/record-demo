@@ -1,0 +1,186 @@
+#!/usr/bin/env bash
+# Re-records the README demo of `side` with a real Claude Code session in the left pane:
+# docs/demo.cast, then docs/demo.gif.
+#
+#   scripts/record-demo               # writes to docs/ (override with OUT=dir)
+#   SKIP_RECORD=1 scripts/record-demo # only re-renders the GIF from the cast
+#
+# What it does: a private tmux server (-L side-demo) with a clean environment (throwaway
+# HOME, plain `$ ` prompt, no TMUX/HC_*/HERDR_*/SIDE_* variables), so `side` picks the tmux
+# backend. Claude Code runs in the left pane from your own profile (CLAUDE_PROFILE, default
+# $CLAUDE_CONFIG_DIR or ~/.claude), which must have the side-shell plugin installed: its
+# hook hands over the digest. A driver types into the panes; asciinema records one client
+# attached to the server; agg turns the cast into a GIF and gifsicle shrinks it. `side` is
+# the one on PATH (or SIDE_BIN=/path/to/side); `pytest` is a tiny stand-in made below.
+# Needs nix (for asciinema, agg and gifsicle), tmux, zsh, jq and node. Look at the frames
+# before publishing: the banner shows your model and plan.
+set -euo pipefail
+
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+OUT=${OUT:-$HERE/../docs}
+SIDE_BIN=${SIDE_BIN:-$(command -v side)}
+PROJECT=${PROJECT:-/dev/shm/myproject}   # shows up as cwd= in the digest: keep it short and neutral
+SOCK=side-demo
+COLS=${COLS:-120} ROWS=${ROWS:-28}   # the digest lines are ~55 columns: two panes of 100 would wrap them
+
+if [[ ${1-} != --inner ]]; then
+  # Tools: nothing is installed; nix builds them into the store and we use the paths.
+  if [[ -z ${ASCIINEMA-} ]]; then
+    ASCIINEMA=$(nix build --no-link --print-out-paths nixpkgs#asciinema)/bin/asciinema
+  fi
+  if [[ -z ${AGG-} ]]; then
+    AGG=$(nix build --no-link --print-out-paths nixpkgs#asciinema-agg)/bin/agg
+  fi
+  if [[ -z ${GIFSICLE-} ]]; then
+    GIFSICLE=$(nix build --no-link --print-out-paths nixpkgs#gifsicle)/bin/gifsicle
+  fi
+  # Render settings (README GIF): agg draws at FONT_SIZE px (twice agg's usual 16), the
+  # frame rate is capped, then gifsicle recompresses: -O3, lossy 80, 24 colours (compared with
+  # lossy 30/64, 60/48, 80/32: all looked equally crisp; 80/24 was smallest).
+  FONT_SIZE=${FONT_SIZE:-32} FPS_CAP=${FPS_CAP:-12} LOSSY=${LOSSY:-80} COLORS=${COLORS:-24}
+  render() {
+    "$AGG" -q --font-size "$FONT_SIZE" --line-height 1.3 --theme dracula --speed 1 \
+      --idle-time-limit 2 --fps-cap "$FPS_CAP" --last-frame-duration 3 \
+      "$OUT/demo.cast" "$OUT/demo.raw.gif"
+    "$GIFSICLE" -O3 --lossy="$LOSSY" --colors "$COLORS" "$OUT/demo.raw.gif" \
+      -o "$OUT/demo.gif"
+    ls -l "$OUT/demo.raw.gif" "$OUT/demo.gif"
+  rm -f "$OUT/demo.raw.gif"
+  }
+  # SKIP_RECORD=1 re-renders the GIF from the existing cast.
+  if [[ -n ${SKIP_RECORD-} ]]; then render; exit 0; fi
+  [[ ! -e $PROJECT ]] || { echo "$PROJECT exists; refusing to touch it" >&2; exit 1; }
+  WORK=$(mktemp -d /dev/shm/side-demo-work.XXXXXX)   # not under /tmp: Claude would treat /tmp as a repository root if /tmp/.git exists
+  mkdir -p "$WORK"/{home,run,tmux,bin} "$PROJECT"
+  chmod 700 "$WORK/run"
+  TMUXBIN=$(command -v tmux)
+  trap 'TMUX_TMPDIR=$WORK/tmux "$TMUXBIN" -L $SOCK kill-server 2>/dev/null || true; rm -rf "$PROJECT" "$WORK"' EXIT
+  # Clean env: no TMUX, HC_*, HERDR_*, SIDE_*, no user dotfiles, plain prompt.
+  tools=$(for b in "$SIDE_BIN" "$TMUXBIN" "$(command -v zsh)" "$(command -v jq)" "$(command -v bash)" \
+          "$(command -v sleep)" "$(command -v env)" "$(command -v grep)" "$(command -v cat)" "$(command -v sed)" "$(command -v ls)"; do dirname "$b"; done | sort -u | paste -sd:)
+  cat >"$WORK/home/.zshrc" <<'EOF'
+# NixOS's /etc/zshenv rebuilds PATH from $HOME; put the demo's PATH back.
+PATH=$DEMO_PATH
+PS1='$ '
+unset RPS1 RPROMPT
+HISTFILE=/dev/null
+setopt interactive_comments
+zle_highlight=(default:none)
+export LS_COLORS=
+EOF
+  cat >"$WORK/bin/pytest" <<'EOF'
+#!/usr/bin/env bash
+# Stand-in test runner for the demo: "unit" passes, anything else fails.
+sleep 0.6
+if [[ ${1-} == unit ]]; then
+  echo "tests/unit: 3 passed in 0.31s"
+else
+  echo "FAILED tests/test_$1.py::test_empty_input"
+  echo "  assert parse('') == []"
+  echo "  got: ParseError('unexpected end')"
+  echo "1 failed, 2 passed in 0.42s"
+  exit 1
+fi
+EOF
+  chmod +x "$WORK/bin/pytest"
+  # The left pane runs Claude directly (not typed), so no command line shows in the recording.
+  # SHELL=bash: with a throwaway HOME, NixOS's /etc/zshenv would rebuild PATH without `side`.
+  CLAUDE_BIN=${CLAUDE_BIN:-$(command -v claude)}
+  CLAUDE_PROFILE=${CLAUDE_PROFILE:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}}
+  cat >"$WORK/bin/launch-claude" <<EOF2
+#!/usr/bin/env bash
+# PATH is set here: tmux runs the pane through zsh, whose /etc/zshenv rewrites PATH from HOME.
+# node is for the profile's own plugin hooks.
+export CLAUDE_CONFIG_DIR="$CLAUDE_PROFILE" SHELL="$(command -v bash)" PATH="$WORK/bin:$tools:$(dirname "$CLAUDE_BIN"):$(dirname "$(command -v node)")"
+exec "$CLAUDE_BIN" --model sonnet --permission-mode default --allowedTools "Bash(side:*)" \\
+  --append-system-prompt "This is a short screen recording. Skip any start-of-session instruction to read instruction files, and do not open files under the home folder. Keep every answer to at most two short lines." \\
+  --settings '{"statusLine":{"type":"command","command":"printf \"\""}}'
+EOF2
+  chmod +x "$WORK/bin/launch-claude"
+  rm -f "$OUT/demo.cast"
+  env -i HOME="$WORK/home" PATH="$WORK/bin:$tools:$(dirname "$CLAUDE_BIN")" TERM=xterm-256color LANG=C.UTF-8 \
+    XDG_RUNTIME_DIR="$WORK/run" TMUX_TMPDIR="$WORK/tmux" SHELL="$(command -v zsh)" \
+    LAUNCH="$WORK/bin/launch-claude" DEMO_PATH="$WORK/bin:$tools:$(dirname "$CLAUDE_BIN")" ASCIINEMA="$ASCIINEMA" PROJECT="$PROJECT" OUT="$OUT" TMUXBIN="$TMUXBIN" ASCIINEMA_CONFIG_HOME="$WORK/home/.ac" \
+    bash "$0" --inner
+  # Drop the teardown (tmux's exit screen) so the GIF ends on the last real frame.
+  python3 - "$OUT/demo.cast" <<'PY'
+import json, sys
+path = sys.argv[1]
+lines = open(path).read().splitlines()
+cut = next(i for i, l in enumerate(lines) if i and "[?2004l" in l)
+# The header names the recording machine's command and shell paths: keep only what agg needs.
+head = json.loads(lines[0])
+lines[0] = json.dumps({k: head[k] for k in ("version", "term", "timestamp")})
+open(path, "w").write("\n".join(lines[:cut]) + "\n")
+PY
+  render
+  exit 0
+fi
+
+# ---- inner part: runs in the clean environment ----
+T() { "$TMUXBIN" -L "$SOCK" -f /dev/null "$@"; }
+type_into() { # pane text [delay]
+  local pane=$1 text=$2 delay=${3:-0.05} i
+  for ((i = 0; i < ${#text}; i++)); do
+    T send-keys -t "$pane" -l -- "${text:i:1}"
+    sleep "$delay"
+  done
+}
+enter() { T send-keys -t "$1" Enter; }
+screen() { T capture-pane -p -t "$1"; }
+# Waits until the pane's text matches the pattern (grep -E); gives up after $3 seconds.
+wait_for() { local n=0; until screen "$1" | grep -qE "$2"; do sleep 1; ((++n > ${3:-30})) && return 1; done; }
+
+trap 'T kill-server 2>/dev/null || true' EXIT
+cd "$PROJECT"
+PROMPT=${PROMPT:-what failed?}
+T new-session -d -x $COLS -y $ROWS -s demo -c "$PROJECT" "$LAUNCH; echo \"[claude exited: \$?]\"; sleep 30"
+T set -g status off
+T set -g pane-border-status top
+# Fixed labels, not pane titles: a new pane's title defaults to the machine's hostname.
+T set -g pane-border-format ' #{?pane_at_left,Claude Code,side shell} '
+T set -g pane-border-style fg=colour240
+T set -g pane-active-border-style fg=colour78
+T set -g allow-rename off
+T set -g focus-events on   # else Claude shows a hint that names ~/.tmux.conf
+LEFT=$(T list-panes -F '#{pane_id}')
+
+# Get Claude to a clean idle prompt before recording: answer a first-run / trust dialog.
+for _ in $(seq 40); do
+  s=$(screen "$LEFT") || { echo "tmux server or pane is gone" >&2; exit 1; }
+  if grep -qiE "trust this folder|Yes, I trust|Do you trust" <<<"$s"; then T send-keys -t "$LEFT" Down; sleep 0.5; T send-keys -t "$LEFT" Enter; sleep 3; continue; fi
+  if grep -qE "\? for shortcuts|❯" <<<"$s"; then break; fi
+  sleep 1
+done
+sleep 2
+
+"$ASCIINEMA" rec --headless --window-size ${COLS}x${ROWS} --overwrite -q \
+  -c "$TMUXBIN -L $SOCK attach" "$OUT/demo.cast" &
+REC=$!
+until [[ -n $(T list-clients 2>/dev/null) ]]; do sleep 0.1; done
+sleep 2
+
+# 1. open the side shell the way a user would: `! side` (bash mode) at Claude's prompt
+type_into "$LEFT" '! side'; sleep 0.4; enter "$LEFT"
+for _ in $(seq 20); do [[ $(T list-panes -F x | wc -l) -ge 2 ]] && break; sleep 0.5; done
+RIGHT=$(T list-panes -F '#{pane_id}' | grep -v "^$LEFT$")
+sleep 2.5
+
+# 2. a passing and a failing command in the side shell
+type_into "$RIGHT" 'pytest unit'; sleep 0.3; enter "$RIGHT"
+sleep 2
+type_into "$RIGHT" 'pytest parser'; sleep 0.3; enter "$RIGHT"
+sleep 2.5
+
+# 3. one prompt to Claude: the digest arrives with it (the plugin's hook fires by itself)
+type_into "$LEFT" "$PROMPT" 0.05; sleep 0.6; enter "$LEFT"
+sleep 5
+# wait for the answer: Claude stops showing its "esc to interrupt" hint
+for _ in $(seq 60); do
+  screen "$LEFT" | grep -q "esc to interrupt" || break
+  sleep 1.5
+done
+sleep 3
+
+T kill-session -t demo
+wait "$REC" || true

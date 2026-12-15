@@ -1,6 +1,6 @@
 # agent-side-shell
 
-<!-- demo animation goes here -->
+![A failing test run in the side shell, and Claude Code saying what failed when asked](docs/demo.gif)
 
 `side` opens a second shell next to the terminal where your coding agent runs. You run your own
 commands there, such as tests or a build. The agent learns what ran and what failed without
