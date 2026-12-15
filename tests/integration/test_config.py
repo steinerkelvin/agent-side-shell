@@ -66,6 +66,7 @@ class ConfigCommandTests(unittest.TestCase):
 terminal = "detect"  # until Ghostty can be asked
 
 # Where a new shell goes first.
+# the agent's pane stays wide
 preferred_place = ["down", "tab"]
 open_window = false
 
@@ -99,6 +100,7 @@ terminal = "not a setting"
 # until Ghostty can be asked
 
 # Where a new shell goes first.
+# the agent's pane stays wide
 
 [notes]
 terminal = "not a setting"

@@ -160,6 +160,7 @@ class SetTests(Base):
 terminal = "ghostty"  # the one I use
 
 # Tried first.
+# most of the time
   # then:
 preferred_place = ["down"]
 open_window = false
@@ -240,6 +241,59 @@ open_window = "not this one"
         self.assertEqual(tomllib.loads(self.file.read_text())["terminal"], "kitty")
         self.assertEqual([p.name for p in self.file.parent.iterdir()], ["config.toml"])
 
+    def test_every_comment_in_a_multi_line_value_is_kept(self):
+        self.write(
+            'preferred_place = [ # why\n  "down", # a\n  # b\n  "tab",\n]\n'
+            'terminal = """\n# not a comment\n""" # c\n'
+        )
+        self.change("preferred_place", "right")
+        self.change("terminal", "kitty")
+        self.assertEqual(
+            self.file.read_text(),
+            '# why\n# a\n  # b\npreferred_place = ["right"]\n# c\nterminal = "kitty"\n',
+        )
+
+    def test_a_key_on_several_dotted_lines_is_set_on_one(self):
+        self.write("preferred_place.a = 1 # one\nx = 2\npreferred_place.b = 2\n")
+        code, out, err = self.side("config", "set", "preferred_place", "down")
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertEqual(
+            self.file.read_text(), 'preferred_place = ["down"] # one\nx = 2\n'
+        )
+        self.write("terminal.a = 1\nterminal.b = 2 # two\n")
+        code, _, err = self.side("config", "unset", "terminal")
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(self.file.read_text(), "# two\n")
+
+    def test_a_value_that_is_not_utf_8_writes_nothing(self):
+        code, out, err = self.side("config", "set", "terminal", "ab\udcff")
+        self.assertEqual((code, out), (1, ""))
+        self.assertEqual(err, "side: `terminal` must be valid UTF-8\n")
+        self.assertFalse(self.file.parent.exists())
+
+    def test_no_temporary_file_is_left_whatever_fails(self):
+        self.write("open_window = true\n")
+        with (
+            mock.patch.object(os, "chmod", side_effect=KeyboardInterrupt),
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            self.change("terminal", "kitty")
+        self.assertEqual([p.name for p in self.file.parent.iterdir()], ["config.toml"])
+        self.assertEqual(self.file.read_text(), "open_window = true\n")
+
+    def test_only_a_line_feed_ends_a_line(self):
+        # TOML allows these in comments and strings; they end no line there.
+        for separator in (" ", " ", "\x85"):
+            with self.subTest(hex(ord(separator))):
+                self.write(
+                    f'# note{separator}[not a table]\nterminal = "a{separator}b" # c\n'
+                )
+                self.change("terminal", "foot")
+                self.assertEqual(
+                    self.file.read_text(),
+                    f'# note{separator}[not a table]\nterminal = "foot" # c\n',
+                )
+
 
 class UnsetTests(Base):
     def test_unset_takes_the_statement_out_and_keeps_comments(self):
@@ -255,6 +309,7 @@ class UnsetTests(Base):
 # the one I use
 
 # Tried first.
+# most of the time
   # then:
 
 [later]

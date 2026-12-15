@@ -160,6 +160,12 @@ def from_word(key: str, word: str) -> object:
     the value must be) when it is not one. Lists are comma separated."""
     if key not in KEYS:
         raise KeyError(key)
+    try:
+        # Bytes that are not UTF-8 come in from the command line as lone surrogates,
+        # which the file, UTF-8 as TOML says, cannot hold.
+        word.encode("utf-8")
+    except UnicodeEncodeError as error:
+        raise ValueError("valid UTF-8") from error
     value: object = word
     if key == "open_window":
         value = {"true": True, "false": False}.get(word, word)
@@ -195,47 +201,73 @@ def statements(lines: list[str]) -> tuple[list[tuple[int, int, dict]], int]:
     return found, len(lines)
 
 
-def trailing_comment(line: str) -> str:
-    """The comment at the end of a line that holds a whole statement, with the space
-    before it; "" for none."""
-    body = line.rstrip("\r\n")
-    whole = tomllib.loads(body)
-    at = body.find("#")
-    while at != -1:
-        try:
-            if tomllib.loads(body[:at]) == whole:
-                return body[len(body[:at].rstrip()) :]
-        except tomllib.TOMLDecodeError:
-            pass
-        at = body.find("#", at + 1)
-    return ""
+def comments(old: list[str]) -> list[tuple[int, int]]:
+    """Where the comments are in the lines of one statement: (line, column of its #).
+
+    A # starts a comment when cutting the line there leaves the statement as it was;
+    a # inside a string does not, as cutting it changes the string or breaks it.
+    """
+    whole = tomllib.loads("".join(old))
+    found: list[tuple[int, int]] = []
+    for number, line in enumerate(old):
+        body = line.rstrip("\r\n")
+        at = body.find("#")
+        while at != -1:
+            cut = [*old[:number], body[:at] + line[len(body) :], *old[number + 1 :]]
+            try:
+                if tomllib.loads("".join(cut)) == whole:
+                    found.append((number, at))
+                    break
+            except tomllib.TOMLDecodeError:
+                pass
+            at = body.find("#", at + 1)
+    return found
+
+
+def lines_of(text: str) -> list[str]:
+    """The text's lines, each with its end. Only a line feed ends a line, as in TOML:
+    str.splitlines would also split at characters TOML allows in strings and comments
+    (U+2028, U+0085, a lone carriage return)."""
+    *ended, last = text.split("\n")
+    return [line + "\n" for line in ended] + ([last] if last else [])
 
 
 def edited(text: str, key: str, value: object | None) -> str:
     """The file's text with the top-level `key` set to `value`, or taken out for None.
 
-    Only the lines of that one statement change. Comment lines inside an old value that
-    spans lines are kept above it, and a comment at the end of its line is kept. A new
-    key goes after the last top-level setting, or else above the first table and the
-    comment lines right above that.
+    Only the lines of that statement change. A comment at the end of a one-line
+    statement stays at the end of the new one (on a line of its own when the key is
+    taken out). The comments inside an old value that spans lines are each kept as a
+    line of their own, above it. A key set by several dotted-key lines
+    (`key.a = 1`) is set on the first and taken off the others. A new key goes after
+    the last top-level setting, or else above the first table and the comment lines
+    right above that.
     """
     newline = "\r\n" if "\r\n" in text else "\n"
-    lines = text.splitlines(keepends=True)
+    lines = lines_of(text)
     if lines and not lines[-1].endswith("\n"):
         lines[-1] += newline
     found, header = statements(lines)
     mine = [(start, end) for start, end, table in found if key in table]
-    if mine:
-        ((start, end),) = mine
+    # From the last, so that the lines of the ones before do not move.
+    for count, (start, end) in reversed(list(enumerate(mine))):
         old = lines[start : end + 1]
-        kept = [line for line in old[1:] if line.lstrip().startswith("#")]
-        comment = trailing_comment(old[0]) if start == end else ""
-        if value is None:
+        kept: list[str] = []
+        comment = ""
+        for number, at in comments(old):
+            body = old[number].rstrip("\r\n")
+            if start == end:
+                comment = body[len(body[:at].rstrip()) :]
+            elif body[:at].strip():
+                kept.append(body[at:] + newline)
+            else:
+                kept.append(old[number])
+        if value is None or count > 0:
             new = kept + ([comment.lstrip() + newline] if comment else [])
         else:
             new = [*kept, f"{key} = {toml_value(value)}{comment}{newline}"]
         lines[start : end + 1] = new
-    elif value is not None:
+    if not mine and value is not None:
         line = f"{key} = {toml_value(value)}{newline}"
         settings = [end for _, end, table in found if table]
         if settings:
@@ -268,7 +300,8 @@ def write_file(where: Path, text: str) -> None:
             out.write(text)
         os.chmod(name, mode)
         os.replace(name, where)
-    except OSError:
+    except BaseException:
+        # Whatever went wrong, no half-written file of ours is left in the folder.
         Path(name).unlink(missing_ok=True)
         raise
 
