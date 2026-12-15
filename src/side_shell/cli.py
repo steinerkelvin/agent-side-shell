@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -1088,7 +1089,9 @@ def read_log(spool: Path) -> list[dict]:
     return entries
 
 
-# The read marks of every side shell, in one folder that holds nothing else.
+READ_DIR = "read"
+# More than any count of log entries takes; a mark is never read past this.
+MARK_BYTES = 32
 READ_DIR = "read"
 
 
@@ -1118,10 +1121,25 @@ def read_cursor(spool: Path) -> int:
     # `.read` in the spool is where a shell opened by an older install kept it.
     for path in (cursor_path(spool), spool / ".read"):
         try:
-            return max(0, int(path.read_text()))
+            return max(0, int(read_mark(path)))
         except (OSError, ValueError):
             continue
     return 0
+
+
+def read_mark(path: Path) -> str:
+    """The few bytes of a read mark, from a plain file only.
+
+    A sandboxed agent may write in the marks folder: a link or a pipe left there is
+    not followed or waited on, and no more than a number's worth is read.
+    """
+    handle = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        if not stat.S_ISREG(os.fstat(handle).st_mode):
+            raise OSError(f"{path} is not a plain file")
+        return os.read(handle, MARK_BYTES).decode("ascii", "replace")
+    finally:
+        os.close(handle)
 
 
 def write_cursor(spool: Path, count: int) -> None:

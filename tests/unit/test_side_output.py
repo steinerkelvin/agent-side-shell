@@ -225,6 +225,24 @@ class CommandTests(unittest.TestCase):
             [mark.name, mark.name + ".tmp"],
         )
 
+    def test_a_mark_that_is_not_a_plain_file_counts_as_none(self):
+        # Left by a sandboxed agent: a link is not followed, a pipe is not waited on.
+        mark = cli.cursor_path(self.root)
+        cli.write_cursor(self.root, 3)
+        elsewhere = self.root / "elsewhere"
+        elsewhere.write_text("7")
+        mark.unlink()
+        mark.symlink_to(elsewhere)
+        self.assertEqual(cli.read_cursor(self.root), 0)
+        mark.unlink()
+        os.mkfifo(mark)
+        self.assertEqual(cli.read_cursor(self.root), 0)
+        mark.unlink()
+        mark.write_text("9" * 4096)
+        self.assertLess(cli.read_cursor(self.root), 10**cli.MARK_BYTES)
+        cli.write_cursor(self.root, 4)
+        self.assertEqual(cli.read_cursor(self.root), 4)
+
     def test_unread_interleaves_shells_by_time(self):
         self.log(1, entry("one", 1, 2, since=5.0))
         self.log(2, entry("two", 1, 2, since=3.0))
