@@ -398,7 +398,8 @@ class WindowTests(unittest.TestCase):
 
 
 class Herdr:
-    """A runner for the Herdr viewer: `herdr-app ls` says whether a window exists."""
+    """A runner for the Herdr viewer: `herdr-app ls` says whether a window exists; one
+    that does shows the agent's terminal, t2."""
 
     def __init__(self, window: bool):
         self.window = window
@@ -407,13 +408,15 @@ class Herdr:
     def __call__(self, *argv: str) -> subprocess.CompletedProcess[str]:
         self.calls.append(argv)
         if self.window:
-            return done(json.dumps({"spaces": []}))
+            terminals = [{"terminal": "t2", "pane": "p1"}]
+            return done(json.dumps({"spaces": [{"tabs": [{"terminals": terminals}]}]}))
         return done("", 1, "no Herdr window")
 
 
 class SelectionTests(unittest.TestCase):
     def select(self, environ: dict[str, str], window: bool):
         runner = Herdr(window)
+        environ = {"HC_TERMINAL_ID": "t2", **environ}
         with mock.patch.dict(os.environ, environ, clear=True):
             host = HerdrHost(runner)
             return backends.select_viewer(host, runner, environ), runner
@@ -429,7 +432,7 @@ class SelectionTests(unittest.TestCase):
     def test_it_is_chosen_when_herdr_has_no_window_and_kitty_listens(self):
         view, runner = self.select(ENV, window=False)
         self.assertIsInstance(view, KittyViewer)
-        self.assertEqual(runner.calls, [("herdr-app", "ls")])
+        self.assertIn(("herdr-app", "ls"), runner.calls)
         view, _ = self.select({"SIDE_KITTY_SOCKET": "unix:/s"}, window=False)
         self.assertIsInstance(view, KittyViewer)
 
@@ -437,10 +440,10 @@ class SelectionTests(unittest.TestCase):
         # A Herdr window exists: kitty's variable changes nothing.
         view, _ = self.select(ENV, window=True)
         self.assertIsInstance(view, HerdrViewer)
-        # No kitty variable: Herdr's viewer is not even asked whether it has a window.
+        # No kitty variable and no app window: Herdr's own, which has none.
         view, runner = self.select({}, window=False)
         self.assertIsInstance(view, HerdrViewer)
-        self.assertEqual(runner.calls, [])
+        self.assertTrue(view.no_window())
 
     def test_a_host_kitty_cannot_use_leaves_the_hosts_own_viewer(self):
         class NoAttach(HerdrHost):
@@ -611,10 +614,23 @@ class ViewerChoiceTests(unittest.TestCase):
         screens = Screens(False, {"unix:/k/kitty-1": bare})
         self.assertIsInstance(self.choose(screens, ["/k/kitty-1"]), HerdrViewer)
 
-    def test_no_kitty_anywhere_asks_nothing(self):
+    def test_no_kitty_anywhere_asks_only_the_app(self):
         screens = Screens(True, {})
         self.assertIsInstance(self.choose(screens, []), HerdrViewer)
-        self.assertEqual(screens.calls, [])
+        self.assertEqual(screens.calls, [("herdr-app", "ls")])
+
+    def test_an_app_that_does_not_show_it_counts_as_no_window(self):
+        # Its window shows other terminals: kitty's variable then offers kitty.
+        screens = Screens(False, {})
+        view = self.choose(screens, [], ENV)
+        self.assertIsInstance(view, KittyViewer)
+        # With nothing else on offer: the app, as having no window.
+        view = self.choose(Screens(False, {}), [])
+        self.assertIsInstance(view, HerdrViewer)
+        self.assertTrue(view.no_window())
+        self.assertEqual(
+            view.no_window_note(), "The Herdr app does not show the agent's terminal."
+        )
 
     def test_other_hosts_never_look_for_kitty(self):
         environ = {"TMUX_PANE": "%1"}

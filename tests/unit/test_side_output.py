@@ -571,9 +571,10 @@ class CommandTests(unittest.TestCase):
         self.assertTrue(cli.output_gone(self.spool(1) / "7.json.claimed"))
         self.assertFalse(cli.output_gone(self.spool(1) / "99999999999.5.json"))
         # The shell runs under the recorder, run as a file by this interpreter.
-        self.assertEqual(calls[0][-4:-2], ("-I", cli.RECORDER))
-        self.assertEqual(Path(calls[0][-2]).name, "zsh")
-        self.assertEqual(calls[0][-1], "-i")
+        (run,) = [call for call in calls if call[:2] == ("hc", "run")]
+        self.assertEqual(run[-4:-2], ("-I", cli.RECORDER))
+        self.assertEqual(Path(run[-2]).name, "zsh")
+        self.assertEqual(run[-1], "-i")
 
     def test_recorded_output_needs_no_screen(self):
         self.log(1, entry("make", 1, 3, id="1.5"))

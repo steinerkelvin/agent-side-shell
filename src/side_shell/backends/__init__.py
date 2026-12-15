@@ -416,8 +416,9 @@ def select_viewer(
     Host's own backend's viewer; unless it has no window, and a Viewer-only backend's
     variables are set (KITTY_LISTEN_ON): that one, when it can work with the Host.
     Last, with still no window and a display (DISPLAY or WAYLAND_DISPLAY), a Viewer
-    that opens new terminal windows for this Host. Where none of these applies,
-    nothing is asked of the Host's Viewer.
+    that opens new terminal windows for this Host. A Host's own Viewer that is a
+    window apart from it (the Herdr app) and does not show the agent's terminal counts
+    as having no window: the person is not looking there.
     """
     if explicit := environ.get("SIDE_VIEWER"):
         factory = load(pick("viewer", explicit))
@@ -425,6 +426,14 @@ def select_viewer(
     own: Viewer = load(pick("viewer", host.name))(host, runner)  # type: ignore[assignment]
     if elsewhere := shown_elsewhere(host, own, runner, environ):
         return elsewhere
+    # A window of its own apart from the Host (the Herdr app) that does not show the
+    # agent's terminal is not where the person looks: it counts as no window. One
+    # question tells both whether it has a window and whether that shows the terminal.
+    if look := getattr(own, "look", None):
+        try:
+            look(host.agent_terminal())
+        except (SideError, OSError, ValueError, KeyError, TypeError):
+            pass
     offered = [
         name
         for name, backend in BACKENDS.items()

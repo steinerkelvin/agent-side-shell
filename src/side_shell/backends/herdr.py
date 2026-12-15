@@ -161,13 +161,33 @@ class HerdrViewer:
             raise SideError(f"the herdr viewer needs the herdr host, not {host.name}")
         self.host = host
         self.run = run
+        # Set when the app has a window that does not show the agent's terminal: the
+        # person does not look there, so it counts as no window (see select_viewer).
+        self.absent = False
+        # Whether the app has no window, once asked: it is asked once a call.
+        self.windowless: bool | None = None
+
+    def look(self, terminal: str) -> None:
+        """Ask the app once whether it has a window, and whether it shows the terminal."""
+        result = self.run("herdr-app", "ls")
+        self.windowless = result.returncode != 0 and "no Herdr window" in result.stderr
+        if result.returncode == 0:
+            self.absent = self.pane_in(result.stdout, terminal) is None
 
     def no_window(self) -> bool:
         """No Herdr app window is open, as in a remote session: nothing can show a pane."""
-        result = self.run("herdr-app", "ls")
-        return result.returncode != 0 and "no Herdr window" in result.stderr
+        if self.absent:
+            return True
+        if self.windowless is None:
+            result = self.run("herdr-app", "ls")
+            self.windowless = (
+                result.returncode != 0 and "no Herdr window" in result.stderr
+            )
+        return self.windowless
 
     def no_window_note(self) -> str:
+        if self.absent:
+            return "The Herdr app does not show the agent's terminal."
         return "No Herdr app window to show it in."
 
     def place_problem(self, place: Place) -> Problem | None:
@@ -180,7 +200,12 @@ class HerdrViewer:
         result = self.run("herdr-app", "ls")
         if result.returncode != 0:
             return None
-        for space in json.loads(result.stdout)["spaces"]:
+        return self.pane_in(result.stdout, address)
+
+    @staticmethod
+    def pane_in(listing: str, address: str) -> str | None:
+        """The pane that shows the terminal in a `herdr-app ls`; None for none."""
+        for space in json.loads(listing)["spaces"]:
             for tab in space["tabs"]:
                 for terminal in tab["terminals"]:
                     if terminal.get("terminal") == address and terminal.get("pane"):

@@ -24,8 +24,9 @@ def done(
 
 
 def herdr_ls(address: str, pane: str | None) -> str:
-    terminal = {"terminal": address, "pane": pane}
-    return json.dumps({"spaces": [{"tabs": [{"terminals": [terminal]}]}]})
+    """The app's listing: the agent's terminal t2 in a pane, and `address`."""
+    terminals = [{"terminal": "t2", "pane": "p0"}, {"terminal": address, "pane": pane}]
+    return json.dumps({"spaces": [{"tabs": [{"terminals": terminals}]}]})
 
 
 class FakeHerdr:
@@ -62,6 +63,7 @@ class FakeHerdr:
 class AttachTests(unittest.TestCase):
     def attach(self, fake: FakeHerdr, **kwargs) -> str:
         with (
+            mock.patch.dict(os.environ, {"HC_TERMINAL_ID": "t2", "SIDE_OWNER": ""}),
             mock.patch.object(cli, "run", fake),
             mock.patch.object(cli, "ATTACH_DELAY_SECONDS", 0),
             contextlib.redirect_stdout(io.StringIO()) as out,

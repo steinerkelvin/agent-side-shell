@@ -68,17 +68,21 @@ def starting(code: int | None | OSError = None):
 
 
 class App:
-    """`herdr-app ls`: a window or none."""
+    """`herdr-app ls`: a window or none; a window shows the agent's terminal t2 unless
+    `shows` is False."""
 
-    def __init__(self, window: bool):
+    def __init__(self, window: bool, shows: bool = True):
         self.window = window
+        self.shows = shows
         self.calls: list[tuple[str, ...]] = []
 
     def __call__(self, *argv: str, **limits) -> subprocess.CompletedProcess[str]:
         self.calls.append(argv)
         if argv[0] == "herdr-app":
             if self.window:
-                return done(json.dumps({"spaces": []}))
+                terminals = [{"terminal": "t2", "pane": "p1"}] if self.shows else []
+                tabs = [{"terminals": terminals}]
+                return done(json.dumps({"spaces": [{"tabs": tabs}]}))
             return done("", 1, "no Herdr window")
         return done()
 
@@ -469,8 +473,11 @@ class WindowWantedTests(unittest.TestCase):
 class SelectionTests(unittest.TestCase):
     """The terminal Viewer is the last choice, for Herdr only; nothing else changes."""
 
-    def select(self, environ: dict[str, str], window: bool, host=None):
-        app = App(window)
+    def select(
+        self, environ: dict[str, str], window: bool, host=None, shows: bool = True
+    ):
+        app = App(window, shows)
+        environ = {"HC_TERMINAL_ID": "t2", **environ}
         with mock.patch.dict(os.environ, environ, clear=True):
             return backends.select_viewer(host or HerdrHost(app), app, environ), app
 
@@ -486,8 +493,9 @@ class SelectionTests(unittest.TestCase):
             with self.subTest(environ):
                 view, app = self.select(environ, window=False)
                 self.assertIsInstance(view, HerdrViewer)
-                # Nothing is asked of the app when nothing could replace it.
-                self.assertEqual(app.calls, [])
+                # The app is asked once, whatever is asked of it after.
+                self.assertTrue(view.no_window())
+                self.assertEqual(app.calls, [("herdr-app", "ls")])
                 self.assertEqual(
                     view.no_window_note(), "No Herdr app window to show it in."
                 )
@@ -495,6 +503,25 @@ class SelectionTests(unittest.TestCase):
     def test_herdr_app_users_see_no_change(self):
         view, _ = self.select(DISPLAY, window=True)
         self.assertIsInstance(view, HerdrViewer)
+        self.assertFalse(view.no_window())
+
+    def test_an_app_that_does_not_show_the_agents_terminal_counts_as_absent(self):
+        view, app = self.select(DISPLAY, window=True, shows=False)
+        self.assertIsInstance(view, TerminalViewer)
+        self.assertEqual(app.calls, [("herdr-app", "ls")])
+        # No display: no window, and the attach command.
+        view, _ = self.select({}, window=True, shows=False)
+        self.assertIsInstance(view, HerdrViewer)
+        self.assertTrue(view.no_window())
+        got = cli.choose_place(view)
+        self.assertEqual(
+            got,
+            cli.Choice(
+                None,
+                window=False,
+                notes=("The Herdr app does not show the agent's terminal.",),
+            ),
+        )
 
     def test_kitty_comes_first(self):
         environ = {**DISPLAY, "KITTY_LISTEN_ON": "unix:/k"}
