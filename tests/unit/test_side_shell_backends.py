@@ -32,6 +32,16 @@ class SelectionTests(unittest.TestCase):
                 self.assertIsInstance(viewer, HerdrViewer)
                 self.assertIs(viewer.host, host)
 
+    def test_tmux_inside_a_herdr_terminal_is_tmux_unless_told_otherwise(self):
+        both = {"HC_TERMINAL_ID": "t2", "TMUX_PANE": "%1"}
+        self.assertEqual(backends.host_name({**both, "TERM_PROGRAM": "tmux"}), "tmux")
+        self.assertEqual(backends.host_name({**both, "TERM": "tmux-256color"}), "tmux")
+        # A Herdr terminal that only inherited the pane variable sets its own names.
+        inherited = {**both, "TERM_PROGRAM": "ghostty", "TERM": "xterm-256color"}
+        self.assertEqual(backends.host_name(inherited), "herdr")
+        told = {**both, "TERM_PROGRAM": "tmux", "SIDE_HOST": "herdr"}
+        self.assertEqual(backends.host_name(told), "herdr")
+
     def test_an_explicit_choice_wins_and_an_unknown_name_is_an_error(self):
         with self.assertRaisesRegex(SideError, "unknown host 'nope'; known: herdr"):
             backends.select_host(done, {"SIDE_HOST": "nope", "HC_TERMINAL_ID": "t2"})

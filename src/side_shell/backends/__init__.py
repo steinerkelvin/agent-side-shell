@@ -233,14 +233,38 @@ def pick(kind: str, name: str) -> str:
     return spec
 
 
+def in_tmux_pane(environ: Mapping[str, str]) -> bool:
+    """This process's own terminal is a tmux pane, not one that only inherited TMUX_PANE.
+
+    tmux names itself in TERM_PROGRAM and, by default, in TERM; a terminal started from
+    inside tmux (a Herdr core launched there, say) sets its own.
+    """
+    if not environ.get("TMUX_PANE"):
+        return False
+    return environ.get("TERM_PROGRAM") == "tmux" or environ.get("TERM", "").startswith(
+        ("tmux", "screen")
+    )
+
+
 def host_name(environ: Mapping[str, str] = os.environ) -> str:
-    """SIDE_HOST when set, else the first backend whose variables are set."""
+    """SIDE_HOST when set, else the backend whose variables are set.
+
+    With several set, one terminal is inside another, and the inner one wins: tmux in a
+    Herdr terminal is tmux, since a note typed into the Herdr terminal would land in
+    whichever tmux pane has the focus.
+    """
     if explicit := environ.get("SIDE_HOST"):
         return explicit
-    for name, backend in BACKENDS.items():
-        if backend.host and any(environ.get(var) for var in backend.detect):
-            return name
-    return DEFAULT_HOST
+    found = [
+        name
+        for name, backend in BACKENDS.items()
+        if backend.host and any(environ.get(var) for var in backend.detect)
+    ]
+    if "tmux" in found and len(found) > 1:
+        return (
+            "tmux" if in_tmux_pane(environ) else next(n for n in found if n != "tmux")
+        )
+    return found[0] if found else DEFAULT_HOST
 
 
 def select_host(runner: Runner = run, environ: Mapping[str, str] = os.environ) -> Host:

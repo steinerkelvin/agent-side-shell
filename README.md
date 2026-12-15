@@ -103,8 +103,10 @@ send TEXT` types text into the shell and presses Enter. `side --help` lists ever
 
 ## Three setups
 
-`side` picks one from the environment: `HC_TERMINAL_ID` means Herdr, `TMUX_PANE` means tmux. You
-can force the choice with `SIDE_HOST` and `SIDE_VIEWER` (`herdr`, `tmux` or `kitty`). Internally,
+`side` picks one from the environment: `HC_TERMINAL_ID` means Herdr, `TMUX_PANE` means tmux. In
+tmux inside a Herdr terminal it picks tmux, so notes go to the agent's pane and not to whichever
+pane has the focus. You can force the choice with `SIDE_HOST` and `SIDE_VIEWER` (`herdr`, `tmux`
+or `kitty`), set where the agent starts so the prompt hook sees them too. Internally,
 a host is whatever runs and owns the terminals; a viewer is whatever shows one in a window.
 
 ### Herdr app
@@ -182,8 +184,8 @@ focused kitty window, so run `side` in the window you are watching.
 - tmux: it has been used with a real Claude Code session in the default mode, where notes wait
   for the digest. `--push` has only been run against a stand-in for the agent, so whether a line
   break typed with `send-keys` acts as a newline in Claude's input box is assumed, not checked.
-  Codex was not tried. Inside a Herdr terminal, tmux or not, `side` uses the Herdr backend; set
-  `SIDE_HOST=tmux` to use tmux there. Only tmux 3.7b was tested; the
+  Codex was not tried. tmux inside a Herdr terminal with a real session was not tried since tmux
+  became the choice there. Only tmux 3.7b was tested; the
   commands used need 3.0 or later. Pane ids start at `%0` on every server and again after a
   restart, so each tmux server, and each run of one, keeps its own spools.
 - kitty: tested only with an isolated Herdr core and kitty on a virtual display, and a stand-in

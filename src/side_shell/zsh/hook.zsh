@@ -94,7 +94,7 @@ _side_screen_tmux() {
 # ends as $1 does, if given: by then it has drawn everything written before this hook.
 _side_read() {
   _side_rows=()
-  local screen=_side_screen_${SIDE_HOST:-herdr}
+  local screen=_side_screen_${_side_host:-${SIDE_HOST:-herdr}}
   [[ -n ${SIDE_SPOOL-} ]] && (( ${+functions[$screen]} )) || return 0
   local text prev= i
   for i in {1..10}; do
@@ -324,7 +324,15 @@ unset SIDE_OWNER
 # the hook's notes, `tell`, and a sibling shell opened from this one.
 typeset -g _side_push=${SIDE_PUSH-}
 unset SIDE_PUSH
-side() { SIDE_OWNER=$_side_owner SIDE_PUSH=$_side_push "${_side_bin[@]}" "$@" }
+# The Host, the Viewer and the spool folder are this shell's own, kept the same way: an
+# agent started here, in a tmux of its own say, picks its Host from where it runs.
+typeset -g _side_host=${SIDE_HOST:-herdr} _side_viewer=${SIDE_VIEWER-}
+typeset -g _side_state=${SIDE_STATE_DIR-}
+unset SIDE_HOST SIDE_VIEWER SIDE_STATE_DIR
+side() {
+  SIDE_OWNER=$_side_owner SIDE_PUSH=$_side_push SIDE_HOST=$_side_host \
+    SIDE_VIEWER=$_side_viewer SIDE_STATE_DIR=$_side_state "${_side_bin[@]}" "$@"
+}
 
 # Only with quiet commands pending, so an ordinary quit starts nothing.
 _side_closed() {
