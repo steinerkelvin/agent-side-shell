@@ -96,7 +96,7 @@ and where it comes from.
   `side config set terminal ghostty` (or kitty, foot, ...) names it. `detect` finds it only from
   a running `hc attach <your terminal>`.
 - Never a new window: `side config set open_window false`, or `--no-window` for one call.
-- kitty needs `allow_remote_control yes` and a `listen_on unix:/tmp/kitty-{kitty_pid}` line
+- kitty needs `allow_remote_control socket-only` and a `listen_on unix:/tmp/kitty-{kitty_pid}` line
   in `kitty.conf`. Splits need the tab to be in the `splits` layout.
 - Results at once in tmux or kitty: `side new --push`, or `SIDE_PUSH=1` where the agent
   starts.
@@ -115,7 +115,8 @@ place like a side shell's. Claude Code's own `/branch` switches this terminal to
 - This session goes on untouched. The fork is a session of its own, with its own side shells
   and its own transcript. Run in a fork, `side fork` copies that fork.
 - It starts in the folder this session started in, with that folder's direnv environment if
-  allowed, and the same Claude profile.
+  allowed, and the same Claude profile. Other variables set only in this terminal are not
+  carried over.
 - `PROMPT` is the fork's first message. What follows `--` goes to `claude` as written.
 - `cfork` is the same with a tab tried first. The place flags work as for a side shell.
 - With `--notify`, under Herdr, you are told when the fork is blocked, failed or has exited.

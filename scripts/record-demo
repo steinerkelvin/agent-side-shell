@@ -25,6 +25,8 @@ PROJECT=${PROJECT:-/dev/shm/myproject}   # shows up as cwd= in the digest: keep 
 SOCK=side-demo
 SCENE=${SCENE:-shell}                    # shell: the side shell demo; fork: the `side fork` demo
 case $SCENE in shell) NAME=demo ;; fork) NAME=fork ;; *) echo "SCENE is shell or fork" >&2; exit 1 ;; esac
+# FORK_PROMPT is typed between double quotes at Claude's `!` prompt, where a shell reads it.
+case ${FORK_PROMPT-} in *[\"\$\`\\!]*) echo 'FORK_PROMPT: no " $ ` \ or ! in it' >&2; exit 1 ;; esac
 COLS=${COLS:-120} ROWS=${ROWS:-28}   # the digest lines are ~55 columns: two panes of 100 would wrap them
 
 if [[ ${1-} != --inner ]]; then

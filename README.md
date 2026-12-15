@@ -9,7 +9,7 @@ your next prompt. The agent can also read what any command printed, wait for one
 running, and send text into the shell.
 
 `side fork` does the same for a second agent. One command opens a copy of the conversation you are
-in, beside the original, in the same folder and with the same environment. You can try another
+in, beside the original, in the same folder and with the same Claude profile. You can try another
 approach, or ask a side question, without losing your place and without looking up a session id.
 
 It is for people who use Claude Code in a terminal on Linux. It works with the Herdr app, with tmux,
@@ -150,7 +150,8 @@ side fork --down -- --model opus           # a place flag; what follows -- goes 
   with its own side shells and its own saved transcript. Taken while the agent works, it holds
   the conversation up to its last saved step.
 - The fork starts in the folder where the session started, with that folder's direnv
-  environment if it is allowed, and with the same Claude profile (`CLAUDE_CONFIG_DIR`).
+  environment if it is allowed, and with the same Claude profile (`CLAUDE_CONFIG_DIR`). Other
+  variables set only in the terminal you fork from are not carried over.
 - You do not look up a session id. The plugin's hook notes which session runs in each terminal,
   so `side fork` knows the one to copy. It needs one prompt sent in that terminal first.
 - A fork can be forked: `side fork` in the fork's terminal copies the fork.
