@@ -700,6 +700,46 @@ class WindowWantedTests(unittest.TestCase):
             ),
         )
 
+    def test_a_preferred_window_the_off_switch_takes_out_is_said_to_be_skipped(self):
+        class EveryPlace:
+            title = "kitty"
+            places = backends.PLACES
+
+            def no_window(self) -> bool:
+                return False
+
+            def place_problem(self, place):
+                return None
+
+        for kwargs, off in (
+            ({"settings": config.Settings(preferred_place=("window",))}, "--no-window"),
+            (
+                {
+                    "settings": config.Settings(
+                        preferred_place=("window",), open_window=False
+                    )
+                },
+                "open_window = false in ",
+            ),
+        ):
+            with self.subTest(off):
+                no_window = off == "--no-window"
+                got = cli.choose_place(
+                    EveryPlace(), None, no_window=no_window, **kwargs
+                )
+                self.assertEqual(got.place, "right")
+                (note,) = got.notes
+                self.assertTrue(
+                    note.startswith(f"window not possible here ({off}"), note
+                )
+        # Here no other place can be opened: the same line, and no second one.
+        got = self.choose(preferred_place=("window",), open_window=False)
+        self.assertIsNone(got.place)
+        (note,) = got.notes
+        self.assertRegex(
+            note, r"^window not possible here \(open_window = false in .*\)\.$"
+        )
+
 
 class SelectionTests(unittest.TestCase):
     """The terminal Viewer is the last choice, for Herdr only; nothing else changes."""

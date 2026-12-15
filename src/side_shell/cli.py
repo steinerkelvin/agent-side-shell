@@ -628,7 +628,8 @@ def choose_place(
     a SideError naming why, before anything starts. Without one, the places are tried
     in an order: `preferred_place` from the config file, then the rest of PLACES.
     `--no-window` (`no_window`) and `open_window = false` take `window` out of it.
-    A place passed over gets a line, when the person named it in the config file or
+    A place passed over gets a line (the off switch too, for a window the config file
+    prefers), when the person named it in the config file or
     when what stopped it can change (kitty's layout); a place the Viewer can never
     open is passed over in silence when only the built-in order named it. With no
     place left, the shell gets no view and only its attach command.
@@ -656,12 +657,16 @@ def choose_place(
         if settings.open_window
         else f"open_window = false in {config.path()}"
     )
-    if off:
-        order.remove("window")
     if backends.no_window(viewer):
         return Choice(None, window=False, notes=(viewer.no_window_note(),))
     skipped: list[tuple[Place, backends.Problem]] = []
     for place in order:
+        if place == "window" and off:
+            # The off switch wins over the config's own list; a window the person
+            # asked for there is said to be passed over, and why.
+            if place in preferred:
+                skipped.append((place, backends.Problem(off)))
+            continue
         if place not in viewer.places:
             if place in preferred:
                 skipped.append((place, backends.Problem(cannot(viewer, place))))
@@ -671,7 +676,7 @@ def choose_place(
             continue
         return Choice(place, notes=tuple(skip_lines(skipped)))
     notes = skip_lines(skipped)
-    if off and "window" in viewer.places:
+    if off and "window" in viewer.places and "window" not in preferred:
         notes.append(f"No window opened ({off}).")
     return Choice(None, notes=tuple(notes))
 
