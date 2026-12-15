@@ -209,6 +209,22 @@ class CommandTests(unittest.TestCase):
         cli.forget_cursor(self.root)
         self.assertEqual(cli.read_cursor(self.root), 0)
 
+    def test_a_link_planted_beside_the_mark_is_not_written_through(self):
+        # A sandboxed agent may write in the marks folder: a fixed temporary name
+        # could be a link there to a file somewhere else.
+        cli.write_cursor(self.root, 1)
+        mark = cli.cursor_path(self.root)
+        victim = self.root / "victim"
+        victim.write_text("keep")
+        (mark.parent / (mark.name + ".tmp")).symlink_to(victim)
+        cli.write_cursor(self.root, 2)
+        self.assertEqual(victim.read_text(), "keep")
+        self.assertEqual(cli.read_cursor(self.root), 2)
+        self.assertEqual(
+            sorted(p.name for p in mark.parent.iterdir()),
+            [mark.name, mark.name + ".tmp"],
+        )
+
     def test_unread_interleaves_shells_by_time(self):
         self.log(1, entry("one", 1, 2, since=5.0))
         self.log(2, entry("two", 1, 2, since=3.0))

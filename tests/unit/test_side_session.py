@@ -345,6 +345,36 @@ class HerdrDeliveryTests(unittest.TestCase):
         (kept,) = [r for r in self.spooled() if "text" in r]
         self.assertIn("built", kept["text"])
 
+    def test_tell_asks_after_the_second_read_of_a_noted_failure_too(self):
+        # A failure the hook already sent is read from the recording once more, and
+        # that read can wait as well.
+        fake = FakeHerdrCore(["claude"])
+        entry = {
+            "id": "5.5",
+            "since": 5.5,
+            "exit": 2,
+            "dur": 1.2,
+            "cwd": "/x",
+            "cmd": "make",
+        }
+        (self.spool / "log.jsonl").write_text(json.dumps(entry) + "\n")
+        (self.spool / ".noted").write_text(json.dumps({"id": "5.5"}))
+
+        def agent_quits(*_):
+            fake.argv = ["zsh"]
+            return None
+
+        with (
+            mock.patch.object(cli, "run", fake),
+            mock.patch.object(cli, "run_detachable", self.detach(fake)),
+            mock.patch.object(cli, "result_output", return_value="boom"),
+            mock.patch.object(cli, "captured", side_effect=agent_quits),
+            contextlib.redirect_stdout(io.StringIO()) as printed,
+        ):
+            self.assertEqual(cli.tell(1), 0)
+        self.assertEqual(fake.sent(), [])
+        self.assertIn("Not typed: zsh is in front", printed.getvalue())
+
 
 class TmuxPushDeliveryTests(unittest.TestCase):
     """Under --push on tmux the same check keeps text out of a shell prompt."""

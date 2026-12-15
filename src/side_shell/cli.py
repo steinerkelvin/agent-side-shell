@@ -11,6 +11,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 
@@ -1126,9 +1127,16 @@ def read_cursor(spool: Path) -> int:
 def write_cursor(spool: Path, count: int) -> None:
     path = cursor_path(spool)
     private_dir(path.parent)
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(str(count))
-    tmp.replace(path)
+    # A name of its own, made new: a sandboxed agent may write in this folder, and a
+    # fixed name could be planted there as a link to a file somewhere else.
+    handle, name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+    try:
+        with os.fdopen(handle, "w") as out:
+            out.write(str(count))
+        os.replace(name, path)
+    except OSError:
+        Path(name).unlink(missing_ok=True)
+        raise
 
 
 def forget_cursor(spool: Path) -> None:
@@ -1445,15 +1453,16 @@ def tell(
             )
         record = log[-1]
         printed = result_output(spool, shell_name(terminal, slot), record).split("\n")
-        # Asked only now: collecting the output can wait on a recording, and the agent
-        # may have quit in the meantime.
-        why = not_typed_because(host, terminal) if now else None
-        typed = now and why is None
         # The hook already sent this failure's result line (`.noted` holds its id):
         # send only what that left out, the output, and nothing when there is none.
         noted = read_record(spool / ".noted")
-        if not note and noted and noted.get("id") == record.get("id"):
-            found = captured(spool, record)
+        already = bool(not note and noted and noted.get("id") == record.get("id"))
+        found = captured(spool, record) if already else None
+        # Asked only now, after every read that can wait on a recording: the agent may
+        # have quit in the meantime.
+        why = not_typed_because(host, terminal) if now else None
+        typed = now and why is None
+        if already:
             if found is not None and found.capture is not None and found.lines == []:
                 has = "has" if typed else "will get, with its next prompt,"
                 print(
