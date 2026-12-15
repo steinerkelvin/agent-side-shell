@@ -66,11 +66,14 @@ class TerminalWindowTests(unittest.TestCase):
     def opened(self, printed: str) -> str:
         """The address of the side shell `side` said it opened a window for."""
         lines = printed.splitlines()
-        self.assertEqual(len(lines), 2, printed)
-        address = lines[1].split()[-1]
+        self.assertEqual(len(lines), 3, printed)
+        address = lines[2].split()[-1]
         self.assertEqual(
-            lines[0],
-            f"Opened a new terminal window for it; attach it with: hc attach {address}",
+            lines[:2],
+            [
+                "Opened a new terminal window for it.",
+                f"Attach it with: hc attach {address}",
+            ],
         )
         return address
 
@@ -154,8 +157,8 @@ class TerminalWindowTests(unittest.TestCase):
         self.assertEqual(
             again.splitlines(),
             [
-                "Already running, in a window side cannot find, if any;"
-                f" attach it with: hc attach {address}",
+                "Already running, in a window side cannot find, if any.",
+                f"Attach it with: hc attach {address}",
                 f"side shell 1: {address}",
             ],
         )
@@ -169,7 +172,7 @@ class TerminalWindowTests(unittest.TestCase):
         sockets.mkdir()
         kitty = f"kitty --config NONE --listen-on unix:{sockets}/k-{{kitty_pid}}"
         printed = self.side("--no-window", SIDE_TERMINAL=kitty)
-        self.assertIn("No window opened (--no-window); attach it with:", printed)
+        self.assertIn("No window opened (--no-window).\nAttach it with:", printed)
         self.write_config("open_window = false\n")
         printed = self.side("new", SIDE_TERMINAL=kitty)
         self.assertIn("No window opened (open_window = false in", printed)
@@ -179,13 +182,10 @@ class TerminalWindowTests(unittest.TestCase):
 
     def test_a_terminal_that_fails_leaves_the_shell_running(self):
         printed = self.side(SIDE_TERMINAL="false")
-        first, second = printed.splitlines()
+        first, attach, second = printed.splitlines()
         address = second.split()[-1]
-        self.assertEqual(
-            first,
-            "No window opened: false exited at once with status 1;"
-            f" attach it with: hc attach {address}",
-        )
+        self.assertEqual(first, "No window opened: false exited at once with status 1.")
+        self.assertEqual(attach, f"Attach it with: hc attach {address}")
         got = json.loads(self.core.run("get", address, "--json"))
         self.assertEqual(got["state"], "live")
 
@@ -199,12 +199,10 @@ class TerminalWindowTests(unittest.TestCase):
             ["side"], env=environ, capture_output=True, text=True, timeout=60
         )
         self.assertEqual(done.returncode, 0, done.stderr)
-        first, second = done.stdout.splitlines()
+        first, attach, second = done.stdout.splitlines()
         address = second.split()[-1]
-        self.assertEqual(
-            first,
-            f"No Herdr app window to show it in; attach it with: hc attach {address}",
-        )
+        self.assertEqual(first, "No Herdr app window to show it in.")
+        self.assertEqual(attach, f"Attach it with: hc attach {address}")
         self.assertEqual(self.display.processes(), [])
 
     @unittest.skipUnless(shutil.which("kitty"), "kitty is not installed")

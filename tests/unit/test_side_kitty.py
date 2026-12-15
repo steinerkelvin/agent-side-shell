@@ -365,7 +365,7 @@ class WindowTests(unittest.TestCase):
     def test_the_note_gives_the_command_to_attach_by_hand(self):
         note = viewer()[0].no_window_note("t9")
         self.assertIn(SOCKET, note)
-        self.assertTrue(note.endswith("attach it with: hc attach t9"), note)
+        self.assertTrue(note.endswith("Attach it with: hc attach t9"), note)
 
 
 class Herdr:

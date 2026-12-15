@@ -227,7 +227,8 @@ program. That window runs `hc attach <side shell>`, with the `HC_SESSION`, `HC_S
 so it stays open after `side` exits. `side` also prints the command to attach the shell by hand:
 
 ```
-Opened a new terminal window for it; attach it with: hc attach side-t2
+Opened a new terminal window for it.
+Attach it with: hc attach side-t2
 side shell 1: side-t2
 ```
 
@@ -250,7 +251,8 @@ whole command as one string, such as `gnome-terminal`, fails there.
 Every place is a new OS window here. Plain `side`, `--tab` and `--window` all open one, because a
 plain terminal has no pane or tab that `side` can reach. `--no-window` opens none for that call and
 only prints the command. Without a display, as in ssh or mosh, nothing is opened and `side` prints
-the same line as before: `No Herdr app window to show it in; attach it with: hc attach side-t2`.
+the same two lines as before: `No Herdr app window to show it in.` and
+`Attach it with: hc attach side-t2`.
 
 A side shell that is already running gets no second window. `side` cannot ask a plain terminal
 what it shows, so it cannot tell whether a window for the shell is still open. A second `side`, or

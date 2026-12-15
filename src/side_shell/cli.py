@@ -665,12 +665,12 @@ def open_window(viewer: Viewer, address: str, place: Place, started: bool) -> st
     """
     line = viewer.attach_line(address)  # type: ignore[attr-defined]
     if not started:
-        return f"Already running, in a window side cannot find, if any; {line}"
+        return f"Already running, in a window side cannot find, if any.\n{line}"
     try:
         viewer.show(address, place)
     except SideError as error:
-        return f"No window opened: {error}; {line}"
-    return f"Opened a new terminal window for it; {line}"
+        return f"No window opened: {error}.\n{line}"
+    return f"Opened a new terminal window for it.\n{line}"
 
 
 def open_shell(

@@ -160,7 +160,7 @@ class HerdrViewer:
 
     def no_window_note(self, address: str) -> str:
         hint = self.host.attach_hint(address)
-        return f"No Herdr app window to show it in; attach it with: {hint}"
+        return f"No Herdr app window to show it in.\nAttach it with: {hint}"
 
     def find_pane(self, address: str) -> str | None:
         result = self.run("herdr-app", "ls")

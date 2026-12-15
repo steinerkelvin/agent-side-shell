@@ -133,7 +133,7 @@ class TerminalViewer:
         return env
 
     def attach_line(self, address: str) -> str:
-        return f"attach it with: {self.host.attach_hint(address)}"
+        return f"Attach it with: {self.host.attach_hint(address)}"
 
     # Viewer
 
@@ -150,7 +150,7 @@ class TerminalViewer:
             why = (
                 f"No window opened (open_window = false in {config.path(self.environ)})"
             )
-        return f"{why}; {self.attach_line(address)}"
+        return f"{why}.\n{self.attach_line(address)}"
 
     def find_pane(self, address: str) -> str | None:
         return None

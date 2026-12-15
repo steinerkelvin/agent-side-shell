@@ -361,7 +361,7 @@ class ShowTests(unittest.TestCase):
         self.assertIsNone(view.find_pane("t9"))
         self.assertIsNone(view.focus("t9"))
         self.assertFalse(view.finds_views)
-        self.assertEqual(view.attach_line("t9"), "attach it with: hc attach t9")
+        self.assertEqual(view.attach_line("t9"), "Attach it with: hc attach t9")
 
     def test_a_side_typed_in_the_shell_gets_the_display_and_the_terminal(self):
         environ = {"WAYLAND_DISPLAY": "w-1", "SIDE_TERMINAL": "foot", "OTHER": "x"}
@@ -390,7 +390,7 @@ class WindowWantedTests(unittest.TestCase):
                 self.assertTrue(view.no_window())
                 self.assertEqual(
                     view.no_window_note("t9"),
-                    "No display to open a terminal window on; attach it with: hc attach t9",
+                    "No display to open a terminal window on.\nAttach it with: hc attach t9",
                 )
         self.assertFalse(viewer({"DISPLAY": "", "WAYLAND_DISPLAY": "w"}).no_window())
 
@@ -399,8 +399,8 @@ class WindowWantedTests(unittest.TestCase):
         self.assertTrue(view.no_window())
         self.assertRegex(
             view.no_window_note("t9"),
-            r"^No window opened \(open_window = false in .*config\.toml\); "
-            r"attach it with: hc attach t9$",
+            r"^No window opened \(open_window = false in .*config\.toml\)\.\n"
+            r"Attach it with: hc attach t9$",
         )
         view.want_window(True)
         self.assertFalse(view.no_window())
@@ -411,7 +411,7 @@ class WindowWantedTests(unittest.TestCase):
         self.assertTrue(view.no_window())
         self.assertEqual(
             view.no_window_note("t9"),
-            "No window opened (--no-window); attach it with: hc attach t9",
+            "No window opened (--no-window).\nAttach it with: hc attach t9",
         )
 
 
@@ -439,7 +439,7 @@ class SelectionTests(unittest.TestCase):
                 self.assertEqual(app.calls, [])
                 self.assertEqual(
                     view.no_window_note("t9"),
-                    "No Herdr app window to show it in; attach it with: hc attach t9",
+                    "No Herdr app window to show it in.\nAttach it with: hc attach t9",
                 )
 
     def test_herdr_app_users_see_no_change(self):
@@ -543,7 +543,7 @@ class OpenTests(unittest.TestCase):
         )
         self.assertEqual(
             out,
-            "Opened a new terminal window for it; attach it with: hc attach t9\n"
+            "Opened a new terminal window for it.\nAttach it with: hc attach t9\n"
             "side shell 1: t9\n",
         )
         # The Host started the shell with the Viewer's name and the display.
@@ -567,7 +567,7 @@ class OpenTests(unittest.TestCase):
                 self.assertEqual(code, 0)
                 self.assertEqual(core.started(), [])
                 self.assertEqual(started.calls, [])
-                self.assertIn("attach it with: hc attach t9\n", out)
+                self.assertIn("Attach it with: hc attach t9\n", out)
                 self.assertIn("cannot find", out)
 
     def test_new_beside_an_open_one_opens_a_window_for_the_new_one(self):
@@ -582,7 +582,7 @@ class OpenTests(unittest.TestCase):
         self.assertEqual(started.calls, [])
         self.assertEqual(
             out,
-            "No window opened (--no-window); attach it with: hc attach t9\n"
+            "No window opened (--no-window).\nAttach it with: hc attach t9\n"
             "side shell 1: t9\n",
         )
 
@@ -613,7 +613,7 @@ class OpenTests(unittest.TestCase):
         self.assertEqual(started.calls, [])
         self.assertEqual(
             out,
-            "No Herdr app window to show it in; attach it with: hc attach t9\n"
+            "No Herdr app window to show it in.\nAttach it with: hc attach t9\n"
             "side shell 1: t9\n",
         )
 
@@ -626,9 +626,10 @@ class OpenTests(unittest.TestCase):
                 core, _, exit_code, out, err = self.side(code=code)
                 self.assertEqual(exit_code, 0, err)
                 self.assertEqual(core.started(), ["side-t2"])
-                first, second = out.splitlines()
+                first, attach, second = out.splitlines()
                 self.assertTrue(first.startswith(f"No window opened: {said}"), first)
-                self.assertTrue(first.endswith("; attach it with: hc attach t9"), first)
+                self.assertTrue(first.endswith("."), first)
+                self.assertEqual(attach, "Attach it with: hc attach t9")
                 self.assertEqual(second, "side shell 1: t9")
 
     def test_no_terminal_anywhere_says_how_to_name_one(self):
@@ -636,7 +637,7 @@ class OpenTests(unittest.TestCase):
         _, _, code, out, _ = self.side(PATH="/nonexistent")
         self.assertEqual(code, 0)
         self.assertIn("no terminal program found", out)
-        self.assertIn("attach it with: hc attach t9", out)
+        self.assertIn("Attach it with: hc attach t9", out)
 
     def test_fork_opens_a_window_and_takes_no_window(self):
         session = {"session_id": "s1", "cwd": self.environ["HOME"], "config_dir": "/c"}

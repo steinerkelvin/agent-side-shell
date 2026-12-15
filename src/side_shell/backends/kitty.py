@@ -603,7 +603,7 @@ class KittyViewer(Remote):
         if self.own:
             return f"kitty is not answering on {self.socket}; {HOW_TO_LISTEN}"
         hint = self.host.attach_hint(address)
-        return f"kitty is not answering on {self.socket}; attach it with: {hint}"
+        return f"kitty is not answering on {self.socket}.\nAttach it with: {hint}"
 
     def find_pane(self, address: str) -> str | None:
         if self.own:
