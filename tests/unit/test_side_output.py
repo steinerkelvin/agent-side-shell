@@ -3,6 +3,7 @@
 import contextlib
 import io
 import json
+import stat
 import os
 from pathlib import Path
 import shutil
@@ -184,8 +185,29 @@ class CommandTests(unittest.TestCase):
             code, text = self.side(fake, "output", "--unread")
         self.assertEqual(code, 0)
         self.assertIn("$ make\nok\ndone", text)
-        self.assertIn("could not mark side shell 1 as read", text)
+        self.assertIn("side shell 1 will show this output as unread again", text)
+        self.assertIn(f"allow writes to {self.root.parent / 'read'}", text)
         self.assertIn("$ make", self.side(fake, "output", "--unread")[1])
+
+    def test_read_marks_live_in_a_folder_of_their_own(self):
+        # A sandbox can then let an agent write them and nothing else of the state.
+        self.log(1, entry("make", 1, 3))
+        self.log(2, entry("ls", 1, 2))
+        fake = FakeHc({"side-t2": "$ make\nok\ndone\n$ ", "side-t2-2": "$ ls\nf\n$ "})
+        self.side(fake, "output", "--unread")
+        marks = self.root.parent / "read"
+        self.assertEqual(sorted(p.name for p in marks.iterdir()), ["t2", "t2_2"])
+        self.assertEqual(stat.S_IMODE(marks.stat().st_mode), 0o700)
+        self.assertFalse((self.root / ".read").exists())
+
+    def test_a_mark_left_in_the_spool_by_an_older_install_is_still_read(self):
+        self.log(1, entry("a", 1, 2), entry("b", 3, 4, since=2.0))
+        (self.root / ".read").write_text("1")
+        self.assertEqual(cli.read_cursor(self.root), 1)
+        cli.write_cursor(self.root, 2)
+        self.assertEqual(cli.read_cursor(self.root), 2)
+        cli.forget_cursor(self.root)
+        self.assertEqual(cli.read_cursor(self.root), 0)
 
     def test_unread_interleaves_shells_by_time(self):
         self.log(1, entry("one", 1, 2, since=5.0))

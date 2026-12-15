@@ -165,6 +165,44 @@ user variable on the window, `side_address`, and finds a window you opened by ha
 `hc attach` by its command line. A shell opened to the right splits the active window of the
 focused kitty window, so run `side` in the window you are watching.
 
+## With Claude Code's sandbox
+
+With the Bash sandbox on, an agent's own `side` commands run inside it, and two things there are
+out of reach: the folder where `side` keeps its state, and the socket of Herdr or tmux.
+
+If you change nothing, `side output` still prints what was asked for, because reading is allowed.
+It cannot save how far the agent has read, so it prints one line saying so and the same output
+counts as unread next time. `side wait` works too. What asks Herdr or tmux needs the socket and
+fails or knows less: `side screen`, `side send`, `side tell`, and whether a shell is still open
+in `side ls`. The digest and the notes typed by the side shell are not affected: the prompt hook
+and the side shell run outside the sandbox.
+
+To let the read marks be saved, allow writes to the one folder that holds them, in your
+`settings.json`:
+
+```json
+{ "sandbox": { "filesystem": { "allowWrite": ["/run/user/1000/side-shell/read"] } } }
+```
+
+The path is `$XDG_RUNTIME_DIR/side-shell/read` (write it out: `1000` is your user id, from `id
+-u`), or `~/.local/state/side-shell/read` when `XDG_RUNTIME_DIR` is not set. On Linux the sandbox
+wants the folder to exist first. `side` makes it when a side shell opens, so open one before you
+start the session. Allow only that folder and not `side-shell` as a whole: the rest holds the side
+shell's startup files and the records the digest hands over, and the side shell runs outside the
+sandbox.
+
+To let the agent also read the shell's screen, you can take the reading commands out of the
+sandbox:
+
+```json
+{ "sandbox": { "excludedCommands": ["side output *", "side wait *", "side ls *", "side screen *"] } }
+```
+
+An entry covers a call only when `side` is all of it. With `&&`, a redirect or a `cd` in the
+same call it runs sandboxed as before. Leave `side send` and `side tell` out of the list: `side
+send` types into a shell that is not sandboxed, so an agent allowed to use it can run anything
+there.
+
 ## Limits and known problems
 
 - A bare terminal is not supported. Something has to read the shell's screen and type into the
@@ -192,8 +230,8 @@ focused kitty window, so run `side` in the window you are watching.
   - `side digest` compares the session id the prompt hook reports with the one recorded for the
     terminal. When they differ, the digest starts with one line saying a new session began in
     this terminal and that what follows was recorded before its first prompt, with the first eight
-    characters of the earlier id. The commands, failures and `tell` messages are all still listed. `/clear`
-    starts a new session. Whether `claude --resume` keeps its id was not checked; if it does not,
+    characters of the earlier id. The commands, failures and `tell` messages are all still
+    listed. `/clear` starts a new session. Whether `claude --resume` keeps its id was not checked; if it does not,
     the line shows up on the first prompt after a resume, which is true but not needed. Resuming
     the same session in the same terminal gives no line. The terminal remembers the last few
     session ids it ran, and an id it has run before gives no line either: a nested `claude -p`

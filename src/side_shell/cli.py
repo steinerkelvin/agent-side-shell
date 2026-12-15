@@ -513,8 +513,12 @@ def start_shell(
     (spool / ".running").unlink(missing_ok=True)
     # The log's line numbers belong to the old terminal's history, which is gone.
     # So does its last result: until a command runs here, nothing has finished.
-    for name in ("log.jsonl", ".read", ".last"):
+    for name in ("log.jsonl", ".last"):
         (spool / name).unlink(missing_ok=True)
+    forget_cursor(spool)
+    # Made now, by a `side` that can: a sandbox only lets an agent write a folder that
+    # was there when the sandbox was set up.
+    private_dir(read_dir())
     shutil.rmtree(recorder.out_dir(spool), ignore_errors=True)
     mark_started(spool)
     host = current_host()
@@ -1083,18 +1087,53 @@ def read_log(spool: Path) -> list[dict]:
     return entries
 
 
+# The read marks of every side shell, in one folder that holds nothing else.
+READ_DIR = "read"
+
+
+def read_dir() -> Path:
+    """Where `side output` keeps how far each side shell has been shown.
+
+    It is the one thing an agent writes when it only reads, so it is kept apart from
+    the spools: a sandbox can let the agent write here without letting it at the side
+    shell's startup files or at the records a digest hands over. Under the state root,
+    not a Host's own subfolder, so the path is the same on every tmux server.
+    """
+    return state_root() / READ_DIR
+
+
+def cursor_path(spool: Path) -> Path:
+    """The read mark for a spool: one file, named for the spool's path."""
+    root = state_root()
+    if not spool.is_relative_to(root):
+        # A side shell handed a state folder from another environment than this one.
+        root = state_dir()
+        return root / READ_DIR / "_".join(spool.relative_to(root).parts)
+    return read_dir() / "_".join(spool.relative_to(root).parts)
+
+
 def read_cursor(spool: Path) -> int:
     """How many log entries `side output` has already shown."""
-    try:
-        return max(0, int((spool / ".read").read_text()))
-    except (OSError, ValueError):
-        return 0
+    # `.read` in the spool is where a shell opened by an older install kept it.
+    for path in (cursor_path(spool), spool / ".read"):
+        try:
+            return max(0, int(path.read_text()))
+        except (OSError, ValueError):
+            continue
+    return 0
 
 
 def write_cursor(spool: Path, count: int) -> None:
-    tmp = spool / ".read.tmp"
+    path = cursor_path(spool)
+    private_dir(path.parent)
+    tmp = path.with_name(path.name + ".tmp")
     tmp.write_text(str(count))
-    tmp.replace(spool / ".read")
+    tmp.replace(path)
+
+
+def forget_cursor(spool: Path) -> None:
+    for path in (cursor_path(spool), spool / ".read"):
+        path.unlink(missing_ok=True)
 
 
 def is_recorder(argv: tuple[str, ...]) -> bool:
@@ -1350,10 +1389,12 @@ def output(slot: int | None, unread: bool, last: int, peek: bool = False) -> int
             try:
                 write_cursor(spool, seen)
             except OSError as error:
-                # The output was shown; only the mark is lost (a read-only spool,
-                # as inside a sandbox), so it shows again as unread next time.
+                # The output was shown; only the mark is lost (a folder that cannot
+                # be written, as inside a sandbox), so it shows again as unread next time.
                 print(
-                    f"side: could not mark side shell {number} as read: {error}",
+                    f"side: side shell {number} will show this output as unread again: "
+                    f"its read mark could not be saved ({error.strerror or error}). "
+                    f"In a sandbox, allow writes to {cursor_path(spool).parent}.",
                     file=sys.stderr,
                 )
     return 0
