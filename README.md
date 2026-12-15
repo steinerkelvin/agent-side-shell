@@ -708,9 +708,9 @@ tried was not tried.
   config folder; an editor saving the file at that moment is not held back by it. A terminal that
   fails to start after the shell started leaves the shell running and `side` exits with 0, unless
   `--window` asked for it.
-- The plugin has not been installed from the marketplace or loaded in a live Claude Code session.
-  Its skill (`plugin/skills/side-shell/SKILL.md`) is new and has not been tried with an agent.
-  That the digest hook fires on a prompt, and the held-tells band under Herdr, are untested.
+- The plugin has been used from a local checkout added as a marketplace, where its hook and its
+  skill were seen working. Installing it from the GitHub marketplace has not been tried, and the
+  held-tells band under Herdr is untested.
 - The Nix package has not been built from this repository yet: `nix build`, `nix flake check` and
   `nix profile add` have not been run, only an evaluation. Only `x86_64-linux` was evaluated. The
   tests run `hc` and `herdr-app` from your own install, not a pinned one.
