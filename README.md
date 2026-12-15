@@ -118,6 +118,18 @@ prompt hook sees them too.
 Internally, a host is whatever runs and owns the terminals; a viewer is whatever shows one in a
 window.
 
+Which one to use:
+
+| Setup | Status | What to know |
+| --- | --- | --- |
+| Herdr app | Recommended | A failure reaches the agent at once, because Herdr holds a message back while you have a half-typed draft. It has the keys to open a side shell and a fork. It is the setup `side` has been used in most. |
+| tmux | Supported | Used with real Claude Code sessions. tmux cannot see a draft, so results wait for your next prompt unless you pass `--push`. |
+| kitty | New | The same trade-off as tmux. Tested against a real kitty, not yet with a real Claude Code session. |
+| kitty over a Herdr core | New | For a Herdr core without the app. Not yet tried on a real desktop. |
+| A plain terminal window over a Herdr core | New | Opens a window and nothing more: `side` cannot find or focus it again. Not yet tried on a real desktop. |
+
+Use the Herdr app if you can, and tmux if you already work in tmux.
+
 ### Herdr app
 
 Herdr runs agents in terminals that a core (`hc`) owns and a window app (`herdr-app`) displays.

@@ -670,7 +670,11 @@ class SearchLimitTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as folder:
             path = str(Path(folder) / "kitty-1")
-            with sockets.socket(sockets.AF_UNIX) as server:
+            try:
+                server = sockets.socket(sockets.AF_UNIX)
+            except PermissionError as error:
+                self.skipTest(f"no Unix sockets here: {error}")
+            with server:
                 server.bind(path)
                 server.listen()
                 self.assertEqual(live_sockets(path), [path])
@@ -714,7 +718,11 @@ class SearchLimitTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as folder:
             path = str(Path(folder) / "kitty-1")
-            with sockets.socket(sockets.AF_UNIX) as server:
+            try:
+                server = sockets.socket(sockets.AF_UNIX)
+            except PermissionError as error:
+                self.skipTest(f"no Unix sockets here: {error}")
+            with server:
                 server.bind(path)
                 server.listen()
                 self.assertEqual(live_sockets(path, time.monotonic() + 5), [path])
