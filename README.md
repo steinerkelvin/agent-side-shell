@@ -132,14 +132,7 @@ A new view of a side shell goes in one of four places:
 | `--tab` | a new tab (a new window, in tmux) |
 | `--window` | a new OS window |
 
-What each setup can do:
-
-| Setup | `--right` and `--down` | `--tab` | `--window` |
-| --- | --- | --- | --- |
-| Herdr app | yes | yes | no |
-| tmux | yes | yes | no |
-| kitty | only while the tab's layout is `splits` | yes | yes |
-| A plain terminal window | no | no | yes |
+Which setup can open which place is in the table under [Five setups](#five-setups).
 
 **A flag is a demand.** Give one flag per call, on `side`, `side new`, `side N` or `side fork`.
 `side` then does exactly that, or exits with an error and one line naming the reason. No shell is
@@ -232,15 +225,33 @@ prompt hook sees them too.
 Internally, a host is whatever runs and owns the terminals; a viewer is whatever shows one in a
 window.
 
-Which one to use:
+Which one to use, and what each can do:
 
-| Setup | Status | What to know |
-| --- | --- | --- |
-| Herdr app | Recommended | A failure reaches the agent at once, because Herdr holds a message back while you have a half-typed draft. It has the keys to open a side shell and a fork. It is the setup `side` has been used in most. |
-| tmux | Supported | Used with real Claude Code sessions. tmux cannot see a draft, so results wait for your next prompt unless you pass `--push`. |
-| kitty | Supported | The same trade-off as tmux. Used with a real Claude Code session: `side --tab`, `side new --push --tab`, `tell`, a pushed failure that submitted in the input box, and `side output --unread`. |
-| kitty over a Herdr core | New | For a Herdr core without the app. Not yet tried on a real desktop. |
-| A plain terminal window over a Herdr core | New | Opens a window and nothing more: `side` cannot find or focus it again. Not yet tried on a real desktop. |
+| Setup | Status | Failures reach the agent at once | `--right`, `--down` | `--tab` | `--window` | `fork --notify` | Finds a shell again | Setup |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Herdr app | Recommended | yes | yes | yes | no | yes | yes | none |
+| tmux | Supported | with `--push` | yes | yes | no | no | yes | none |
+| kitty | Supported | with `--push` | in the `splits` layout | yes | yes | no | yes | remote control |
+| kitty over a Herdr core | New | yes | in the `splits` layout | yes | yes | yes | yes | remote control |
+| A plain terminal window over a Herdr core | Supported | yes | no | no | yes | yes | no | name a terminal |
+
+The status says how much a setup has been used, not how much it can do:
+
+- **Recommended:** the setup `side` has been used in most, and the only one with keys to open a
+  side shell and a fork.
+- **Supported:** used with a real Claude Code session on a real desktop.
+- **New:** covered by tests on a virtual display, and barely tried by a person.
+
+What the columns mean:
+
+- **Failures reach the agent at once.** Herdr holds a message back while you have a half-typed
+  draft, so `side` can type a failure into the agent's terminal when it happens. tmux and kitty
+  cannot see a draft, so there results wait for your next prompt unless you pass `--push`.
+- **Finds a shell again.** `side` or `side N` for a shell that is already open focuses its pane.
+  A plain terminal cannot be asked what its windows show, so there `side` prints the attach
+  command instead, and `--window` opens another window.
+- **Setup.** kitty needs remote control turned on; a plain terminal window needs to be told which
+  terminal program to start. Both are described below.
 
 Use the Herdr app if you can, and tmux if you already work in tmux.
 
@@ -555,7 +566,10 @@ tried was not tried.
   only that the window ran `hc attach` and stayed attached. `detect` found kitty and found
   Ghostty, each from a window of its own that the test started and attached to the agent's
   terminal, and it turned the Nix-wrapped names (`.kitty-wrapped`, `.ghostty-wrapped`) into plain
-  program names. Not tried: Wayland, a real desktop, `i3-sensible-terminal`, the `{}` placeholder
+  program names. On a real X desktop, with a Claude Code session in a Herdr terminal shown in
+  Ghostty and the app closed, `SIDE_TERMINAL=ghostty side new` opened a Ghostty window, a failed
+  command there reached the agent, and `side 1` opened no second window. Not tried: Wayland,
+  `detect` on a real desktop, `i3-sensible-terminal`, the `{}` placeholder
   with a real terminal, and a multiplexer or ssh login as the thing `detect` must refuse (that is
   only covered by unit tests with a made-up `/proc`). Only the programs listed under detect are
   refused: an `hc attach` run under another program that keeps a terminal of its own can make
@@ -600,11 +614,13 @@ tried was not tried.
   from the agent's terminal overwrites that record; unset `HC_TERMINAL_ID`
   (`TMUX_PANE` on tmux, `KITTY_WINDOW_ID` on kitty) for such a call.
   Quitting Claude in the fork closes its pane. An agent that starts a fork cannot pass
-  `--permission-mode auto`.- Herdr app: `--right`, `--down` and `--tab` go through `herdr-app do terminal.keep --place`, which
-  the app's own command list says takes right, down and tab. The place options and the rule that
-  an app which does not show the agent's terminal counts as absent were not run against a live app
-  window. They were tested with unit tests and with a stand-in for `herdr-app`: one that says it
-  has no window, and one that lists a window with another terminal in it.
+  `--permission-mode auto`.
+- Herdr app: `--right`, `--down` and `--tab` go through `herdr-app do terminal.keep --place`,
+  which the app's own command list says takes right, down and tab. `side --down` was run in the
+  live app and opened the shell below. The rule that an app which does not show the agent's
+  terminal counts as absent was not run against a live app window. It was tested with unit tests
+  and with a stand-in for `herdr-app`: one that says it has no window, and one that lists a window
+  with another terminal in it.
 - tmux: it has been used with a real Claude Code session in the default mode, where notes wait
   for the digest. `--right`, `--down` and `--tab`, and the refusal of `--window`, were tested
   against a private tmux server, not a real session. `--push` has only been run against a stand-in
