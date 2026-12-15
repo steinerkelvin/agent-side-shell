@@ -129,10 +129,15 @@ send TEXT` types text into the shell and presses Enter. `side --help` lists ever
 
 ## Fork a session
 
-Claude Code can start a session as a copy of another one, but doing it by hand takes several
-steps: find the id of the session you are in, open another terminal, go to the same folder, load
-the same environment and profile, and run `claude --resume <id> --fork-session`. `side fork` is
-those steps in one command, and it puts the copy where you can see both:
+![side fork typed at Claude Code's prompt: a second Claude opens beside it and answers from the same conversation](docs/fork.gif)
+
+Claude Code can copy a conversation in two ways of its own. `/branch` switches the terminal you
+are in to the copy, so the original leaves the screen until you resume it. `/fork` runs the copy
+as a background session. Neither puts the copy beside the original: to talk to both you open
+another terminal, go to the same folder and attach or resume the other session by its id. That
+last step is a long-standing request
+([claude-code#24123](https://github.com/anthropics/claude-code/issues/24123)), and several
+people have written their own tmux key or script for it. `side fork` does it in one command:
 
 ```sh
 side fork                                  # a copy of this conversation, beside it

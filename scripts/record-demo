@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
-# Re-records the README demo of `side` with a real Claude Code session in the left pane:
-# docs/demo.cast, then docs/demo.gif.
+# Re-records the README demos of `side` with a real Claude Code session in the left pane:
+# docs/demo.cast and docs/demo.gif (the side shell), or with SCENE=fork docs/fork.cast and
+# docs/fork.gif (`side fork`: a second Claude that starts as a copy of the conversation).
 #
 #   scripts/record-demo               # writes to docs/ (override with OUT=dir)
+#   SCENE=fork scripts/record-demo    # the fork demo
 #   SKIP_RECORD=1 scripts/record-demo # only re-renders the GIF from the cast
 #
 # What it does: a private tmux server (-L side-demo) with a clean environment (throwaway
@@ -21,6 +23,8 @@ OUT=${OUT:-$HERE/../docs}
 SIDE_BIN=${SIDE_BIN:-$(command -v side)}
 PROJECT=${PROJECT:-/dev/shm/myproject}   # shows up as cwd= in the digest: keep it short and neutral
 SOCK=side-demo
+SCENE=${SCENE:-shell}                    # shell: the side shell demo; fork: the `side fork` demo
+case $SCENE in shell) NAME=demo ;; fork) NAME=fork ;; *) echo "SCENE is shell or fork" >&2; exit 1 ;; esac
 COLS=${COLS:-120} ROWS=${ROWS:-28}   # the digest lines are ~55 columns: two panes of 100 would wrap them
 
 if [[ ${1-} != --inner ]]; then
@@ -41,11 +45,11 @@ if [[ ${1-} != --inner ]]; then
   render() {
     "$AGG" -q --font-size "$FONT_SIZE" --line-height 1.3 --theme dracula --speed 1 \
       --idle-time-limit 2 --fps-cap "$FPS_CAP" --last-frame-duration 3 \
-      "$OUT/demo.cast" "$OUT/demo.raw.gif"
-    "$GIFSICLE" -O3 --lossy="$LOSSY" --colors "$COLORS" "$OUT/demo.raw.gif" \
-      -o "$OUT/demo.gif"
-    ls -l "$OUT/demo.raw.gif" "$OUT/demo.gif"
-  rm -f "$OUT/demo.raw.gif"
+      "$OUT/$NAME.cast" "$OUT/$NAME.raw.gif"
+    "$GIFSICLE" -O3 --lossy="$LOSSY" --colors "$COLORS" "$OUT/$NAME.raw.gif" \
+      -o "$OUT/$NAME.gif"
+    ls -l "$OUT/$NAME.raw.gif" "$OUT/$NAME.gif"
+  rm -f "$OUT/$NAME.raw.gif"
   }
   # SKIP_RECORD=1 re-renders the GIF from the existing cast.
   if [[ -n ${SKIP_RECORD-} ]]; then render; exit 0; fi
@@ -87,23 +91,30 @@ EOF
   # SHELL=bash: with a throwaway HOME, NixOS's /etc/zshenv would rebuild PATH without `side`.
   CLAUDE_BIN=${CLAUDE_BIN:-$(command -v claude)}
   CLAUDE_PROFILE=${CLAUDE_PROFILE:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}}
-  cat >"$WORK/bin/launch-claude" <<EOF2
-#!/usr/bin/env bash
+  # `claude` on the demo's PATH is this wrapper, so that the session `side fork` starts gets
+  # the same model, the same short answers and the same empty status line as the first one.
+  cat >"$WORK/bin/claude" <<EOF2
+#!$(command -v bash)
 # PATH is set here: tmux runs the pane through zsh, whose /etc/zshenv rewrites PATH from HOME.
 # node is for the profile's own plugin hooks.
-export CLAUDE_CONFIG_DIR="$CLAUDE_PROFILE" SHELL="$(command -v bash)" PATH="$WORK/bin:$tools:$(dirname "$CLAUDE_BIN"):$(dirname "$(command -v node)")"
-exec "$CLAUDE_BIN" --model sonnet --permission-mode default --allowedTools "Bash(side:*)" \\
+export SHELL="$(command -v bash)" PATH="$WORK/bin:$tools:$(dirname "$CLAUDE_BIN"):$(dirname "$(command -v node)")"
+exec "$CLAUDE_BIN" --model sonnet --permission-mode default \\
   --append-system-prompt "This is a short screen recording. Skip any start-of-session instruction to read instruction files, and do not open files under the home folder. Keep every answer to at most two short lines." \\
-  --settings '{"statusLine":{"type":"command","command":"printf \"\""}}'
+  --settings '{"statusLine":{"type":"command","command":"printf \"\""}}' "\$@"
 EOF2
-  chmod +x "$WORK/bin/launch-claude"
-  rm -f "$OUT/demo.cast"
+  cat >"$WORK/bin/launch-claude" <<EOF2
+#!$(command -v bash)
+export CLAUDE_CONFIG_DIR="$CLAUDE_PROFILE"
+exec "$WORK/bin/claude" --allowedTools "Bash(side:*)"
+EOF2
+  chmod +x "$WORK/bin/claude" "$WORK/bin/launch-claude"
+  rm -f "$OUT/$NAME.cast"
   env -i HOME="$WORK/home" PATH="$WORK/bin:$tools:$(dirname "$CLAUDE_BIN")" TERM=xterm-256color LANG=C.UTF-8 \
     XDG_RUNTIME_DIR="$WORK/run" TMUX_TMPDIR="$WORK/tmux" SHELL="$(command -v zsh)" \
-    LAUNCH="$WORK/bin/launch-claude" DEMO_PATH="$WORK/bin:$tools:$(dirname "$CLAUDE_BIN")" ASCIINEMA="$ASCIINEMA" PROJECT="$PROJECT" OUT="$OUT" TMUXBIN="$TMUXBIN" ASCIINEMA_CONFIG_HOME="$WORK/home/.ac" \
+    SCENE="$SCENE" NAME="$NAME" FIRST_PROMPT="${FIRST_PROMPT-}" FORK_PROMPT="${FORK_PROMPT-}" LAUNCH="$WORK/bin/launch-claude" DEMO_PATH="$WORK/bin:$tools:$(dirname "$CLAUDE_BIN")" ASCIINEMA="$ASCIINEMA" PROJECT="$PROJECT" OUT="$OUT" TMUXBIN="$TMUXBIN" ASCIINEMA_CONFIG_HOME="$WORK/home/.ac" \
     bash "$0" --inner
   # Drop the teardown (tmux's exit screen) so the GIF ends on the last real frame.
-  python3 - "$OUT/demo.cast" <<'PY'
+  python3 - "$OUT/$NAME.cast" <<'PY'
 import json, sys
 path = sys.argv[1]
 lines = open(path).read().splitlines()
@@ -138,7 +149,8 @@ T new-session -d -x $COLS -y $ROWS -s demo -c "$PROJECT" "$LAUNCH; echo \"[claud
 T set -g status off
 T set -g pane-border-status top
 # Fixed labels, not pane titles: a new pane's title defaults to the machine's hostname.
-T set -g pane-border-format ' #{?pane_at_left,Claude Code,side shell} '
+RIGHT_LABEL='side shell'; [[ $SCENE == fork ]] && RIGHT_LABEL='side fork: a copy of the conversation'
+T set -g pane-border-format " #{?pane_at_left,Claude Code,$RIGHT_LABEL} "
 T set -g pane-border-style fg=colour240
 T set -g pane-active-border-style fg=colour78
 T set -g allow-rename off
@@ -155,10 +167,34 @@ done
 sleep 2
 
 "$ASCIINEMA" rec --headless --window-size ${COLS}x${ROWS} --overwrite -q \
-  -c "$TMUXBIN -L $SOCK attach" "$OUT/demo.cast" &
+  -c "$TMUXBIN -L $SOCK attach" "$OUT/$NAME.cast" &
 REC=$!
 until [[ -n $(T list-clients 2>/dev/null) ]]; do sleep 0.1; done
 sleep 2
+
+# Waits until Claude in the pane has stopped working: its "esc to interrupt" hint is gone.
+idle() { local _; for _ in $(seq 60); do screen "$1" | grep -q "esc to interrupt" || break; sleep 1.5; done; }
+
+if [[ $SCENE == fork ]]; then
+  # 1. some conversation, so that there is something for the fork to start from
+  type_into "$LEFT" "${FIRST_PROMPT:-We are fixing the empty-input bug in parse(). Say ok.}"; sleep 0.6; enter "$LEFT"
+  sleep 5; idle "$LEFT"; sleep 2
+  # 2. fork it the way a user would: `! side fork "..."` at Claude's prompt
+  type_into "$LEFT" "! side fork \"${FORK_PROMPT:-What are we fixing?}\""; sleep 0.6; enter "$LEFT"
+  for _ in $(seq 20); do [[ $(T list-panes -F x | wc -l) -ge 2 ]] && break; sleep 0.5; done
+  RIGHT=$(T list-panes -F '#{pane_id}' | grep -v "^$LEFT$")
+  # 3. the copy knows the conversation: it answers its first message from it
+  for _ in $(seq 40); do
+    s=$(screen "$RIGHT") || break
+    if grep -qiE "trust this folder|Yes, I trust|Do you trust" <<<"$s"; then T send-keys -t "$RIGHT" Enter; sleep 2; continue; fi
+    grep -q "esc to interrupt" <<<"$s" && break
+    sleep 0.5
+  done
+  sleep 4; idle "$RIGHT"; sleep 4
+  T kill-session -t demo
+  wait "$REC" || true
+  exit 0
+fi
 
 # 1. open the side shell the way a user would: `! side` (bash mode) at Claude's prompt
 type_into "$LEFT" '! side'; sleep 0.4; enter "$LEFT"

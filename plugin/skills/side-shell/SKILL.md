@@ -109,8 +109,8 @@ in, and say which rule applied. When they ask for a different behaviour, give th
 ## Forks
 
 `side fork [PROMPT]` opens a new Claude session that starts as a copy of this conversation, in a
-place like a side shell's. It replaces the manual route (find the session id, open a terminal in
-the same folder and environment, run `claude --resume <id> --fork-session`).
+place like a side shell's. Claude Code's own `/branch` switches this terminal to the copy and
+`/fork` runs the copy in the background; `side fork` puts the copy on screen beside this session.
 
 - This session goes on untouched. The fork is a session of its own, with its own side shells.
 - It starts in the folder this session started in, with that folder's direnv environment if
