@@ -146,20 +146,20 @@ cfork                                      # the same, in a new tab where there 
 side fork --down -- --model opus           # a place flag; what follows -- goes to claude
 ```
 
-- **The original goes on untouched.** The fork is a session of its own, in a terminal of its own,
-  with its own side shells. Taken while the agent works, it holds the conversation up to its last
-  saved step.
-- **Same folder, same environment.** The fork starts where the session started, with that
-  folder's direnv environment if it is allowed, and with the same Claude profile
-  (`CLAUDE_CONFIG_DIR`).
-- **No session id to find.** The plugin's hook notes which session runs in each terminal, so
-  `side fork` knows the one to copy. It needs one prompt sent in that terminal first.
-- **It goes where a side shell goes:** right, below, a new tab or a new window, by the same flags
-  and the same `preferred_place` setting (see Places).
-- **From a side shell too.** `side fork` typed there forks the agent's session, not the shell.
-- **A key in the Herdr app.** The `side-fork` mod runs it for the focused terminal.
-- **`--notify`,** under Herdr, tells the original agent when the fork is blocked, failed or has
-  exited, so it can hand a task to a fork and hear back.
+- The original goes on untouched. The fork is a session of its own, in a terminal of its own,
+  with its own side shells and its own saved transcript. Taken while the agent works, it holds
+  the conversation up to its last saved step.
+- The fork starts in the folder where the session started, with that folder's direnv
+  environment if it is allowed, and with the same Claude profile (`CLAUDE_CONFIG_DIR`).
+- You do not look up a session id. The plugin's hook notes which session runs in each terminal,
+  so `side fork` knows the one to copy. It needs one prompt sent in that terminal first.
+- A fork can be forked: `side fork` in the fork's terminal copies the fork.
+- The fork opens where a side shell would: right, below, a new tab or a new window, by the same
+  flags and the same `preferred_place` setting (see Places).
+- Typed in a side shell, `side fork` forks the agent's session, not the shell.
+- In the Herdr app, the `side-fork` mod runs it for the focused terminal from a key.
+- With `--notify`, under Herdr, the original agent is told when the fork is blocked, failed or
+  has exited, so it can hand a task to a fork and hear back.
 
 ## Places
 

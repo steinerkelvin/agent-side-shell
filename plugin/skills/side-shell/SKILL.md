@@ -13,19 +13,19 @@ Full reference: `side --help`. Current settings: `side config`.
 
 ## What reaches you, and what to do with it
 
-- **At each prompt** a hook adds the commands run since the last one, with exit code, duration
+- At each prompt a hook adds the commands run since the last one, with exit code, duration
   and folder, and the command still running, if any. It does not include their output.
-- **To read output:** `side output --unread` prints what those commands printed and marks it
+- To read output: `side output --unread` prints what those commands printed and marks it
   read. `side output --last K` prints the last K. `--peek` leaves it unread. A long output is cut
   to its end, with the path of a file that holds all of it.
-- **A command still running:** `side wait` blocks until it ends, then prints the exit code and
+- For a command still running, `side wait` blocks until it ends, then prints the exit code and
   the end of the output. `side screen` shows the screen as it is now, also for a full-screen
   program.
-- **A failed command** arrives as a message from the side shell, either at once or with the next
+- A failed command arrives as a message from the side shell, either at once or with the next
   prompt (see "Why a result came late").
-- **`tell`** is the user sending you a result or a note from the side shell on purpose. Treat it
+- `tell` is the user sending you a result or a note from the side shell on purpose. Treat it
   as a message from the user.
-- **Several shells:** `side ls` lists them; `--shell N` picks one.
+- With several shells, `side ls` lists them; `--shell N` picks one.
 
 Read the output before you answer about a command: the prompt lines carry only its exit code.
 
@@ -87,20 +87,20 @@ Settings live in `~/.config/side/config.toml` (under `XDG_CONFIG_HOME` if set). 
 them with `side config set KEY VALUE` and `side config unset KEY`; `side config` shows each value
 and where it comes from.
 
-- **Where shells open.** With no flag `side` tries right, down, tab, window and takes the first
+- Where shells open: with no flag `side` tries right, down, tab, window and takes the first
   that works. `side config set preferred_place tab,right` puts places in front of that order. It
-  is a preference: a place that cannot be done is passed over, never an error. A flag on one call
-  (`side new --down`) is a demand instead.
-- **The terminal for a new window.** Used only in the plain-terminal setup. Taken from
+  is a preference, so a place that cannot be done is passed over without an error. A flag on one
+  call (`side new --down`) is a demand.
+- The terminal for a new window is used only in the plain-terminal setup. It comes from
   `SIDE_TERMINAL`, then `terminal` in the config, then `TERMINAL`. `side` does not guess one.
-  `side config set terminal ghostty` (or kitty, foot, ...) names it. `detect` finds it from a
-  running `hc attach <your terminal>`, and nothing else.
-- **Never a new window.** `side config set open_window false`, or `--no-window` for one call.
-- **kitty.** Needs `allow_remote_control yes` and a `listen_on unix:/tmp/kitty-{kitty_pid}` line
+  `side config set terminal ghostty` (or kitty, foot, ...) names it. `detect` finds it only from
+  a running `hc attach <your terminal>`.
+- Never a new window: `side config set open_window false`, or `--no-window` for one call.
+- kitty needs `allow_remote_control yes` and a `listen_on unix:/tmp/kitty-{kitty_pid}` line
   in `kitty.conf`. Splits need the tab to be in the `splits` layout.
-- **Results at once in tmux or kitty.** `side new --push`, or `SIDE_PUSH=1` where the agent
+- Results at once in tmux or kitty: `side new --push`, or `SIDE_PUSH=1` where the agent
   starts.
-- **Herdr app keys.** `side mods install` copies the app mods and prints the key bindings to add.
+- Herdr app keys: `side mods install` copies the app mods and prints the key bindings to add.
 
 When the user asks why something opened where it did, run `side config`, name the setup they are
 in, and say which rule applied. When they ask for a different behaviour, give them the one
@@ -112,7 +112,8 @@ in, and say which rule applied. When they ask for a different behaviour, give th
 place like a side shell's. Claude Code's own `/branch` switches this terminal to the copy and
 `/fork` runs the copy in the background; `side fork` puts the copy on screen beside this session.
 
-- This session goes on untouched. The fork is a session of its own, with its own side shells.
+- This session goes on untouched. The fork is a session of its own, with its own side shells
+  and its own transcript. Run in a fork, `side fork` copies that fork.
 - It starts in the folder this session started in, with that folder's direnv environment if
   allowed, and the same Claude profile.
 - `PROMPT` is the fork's first message. What follows `--` goes to `claude` as written.
@@ -122,5 +123,5 @@ place like a side shell's. Claude Code's own `/branch` switches this terminal to
 - "no Claude session seen in this terminal yet" means the hook has not seen a prompt here: the
   user sends one prompt, then forks.
 
-When the user wants to try another approach, ask a side question, or keep the current thread
-clean, suggest `side fork` or `cfork`. Open one yourself only when they ask.
+When the user wants to try another approach or ask a side question without filling this thread,
+suggest `side fork` or `cfork`. Open one yourself only when they ask.
