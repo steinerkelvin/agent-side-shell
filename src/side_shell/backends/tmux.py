@@ -36,6 +36,8 @@ from side_shell.backends import (
 NAME_OPTION = "@side_name"
 # Between the fields of one `list-panes` row. No field here contains it.
 FIELD = "|"
+# The program in front in a pane, as tmux names it.
+FOREGROUND_FORMAT = "#{pane_current_command}"
 PANE_ID = re.compile(r"%\d+")
 
 
@@ -146,6 +148,17 @@ class TmuxHost:
                 return Terminal(address=pane, live=dead != "1", cwd=started or None)
         # The server answered, and no pane has that name: it has ended.
         return Terminal(address=None, live=False)
+
+    def foreground_argv(self, terminal: str) -> tuple[str, ...]:
+        # tmux names the program in front of a pane, not its whole command line.
+        try:
+            result = self.run(
+                "tmux", "display-message", "-p", "-t", terminal, FOREGROUND_FORMAT
+            )
+        except OSError:
+            return ()
+        name = result.stdout.strip() if result.returncode == 0 else ""
+        return (name,) if name else ()
 
     def pane(self, name: str) -> str:
         """The pane id for an address or a name; SideError when no live pane has it."""

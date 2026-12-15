@@ -24,9 +24,19 @@ def done(
 
 
 class FakeTmux:
-    """Answers `tmux`; panes are (id, dead, name, start path) rows."""
+    """Answers `tmux`; panes are (id, dead, name, start path) rows.
 
-    def __init__(self, panes=(), fail: set[str] | None = None, screen: str = ""):
+    `foreground` is what tmux says is in front in any pane: the agent, unless a test says not.
+    """
+
+    def __init__(
+        self,
+        panes=(),
+        fail: set[str] | None = None,
+        screen: str = "",
+        foreground: str = "claude",
+    ):
+        self.foreground = foreground
         self.panes = list(panes)
         self.fail = fail or set()
         self.screen = screen
@@ -42,6 +52,8 @@ class FakeTmux:
         if verb == "list-panes":
             return done("".join("|".join(row) + "\n" for row in self.panes))
         if verb == "display-message":
+            if argv[-1] == "#{pane_current_command}":
+                return done(self.foreground + "\n")
             return done("@3\n")
         if verb == "capture-pane":
             return done(self.screen)

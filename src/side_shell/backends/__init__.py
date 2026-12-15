@@ -94,6 +94,14 @@ class Host(Protocol):
         """The terminal of that name or address; None when the Host can't say."""
         ...
 
+    def foreground_argv(self, terminal: str) -> tuple[str, ...]:
+        """The command line of the program in front in the terminal.
+
+        Empty when the Host cannot tell, which callers must read as "unknown", never as
+        "not the agent". A Host that only knows the program's name returns just that.
+        """
+        ...
+
     def read(self, name: str, lines: int | None = None) -> str:
         """The screen with that many lines of history above it; all of it with None."""
         ...

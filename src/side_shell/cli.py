@@ -11,6 +11,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import threading
 import time
 
 from side_shell import backends, mods, recorder
@@ -31,6 +32,11 @@ cannot see a draft, and a message typed into it would be appended and sent with 
 there nothing is ever typed into the agent's terminal: every note, a failure and
 `tell` included, waits for `side digest` at the agent's next prompt. To have them typed
 anyway, open the shell with --push, or set SIDE_PUSH=1 to want that always.
+
+Nothing is typed into the agent's terminal while the program in front there is known
+not to be Claude, such as a shell prompt after the agent quit. The note then waits for
+`side digest` at the next prompt, and the side shell says so in one line. Where the
+Host cannot tell what is in front, it is typed as before.
 
 side new      Open another side shell for the same terminal, in the lowest free number.
 side N        Open side shell N, or focus it if it is already open. The first is 1.
@@ -59,7 +65,8 @@ side digest   UserPromptSubmit hook: print the quiet commands run since the last
               and the command still running, if any. Where nothing is typed (tmux
               without --push) it also hands over the failures and `tell` messages that
               were kept. It also keeps which Claude session the terminal runs, for
-              `side fork`.
+              `side fork`. When the session is a different one from the last, it
+              starts with a line saying that what follows was recorded before.
 side wait     Block until the command now running in the side shell ends, then print
               its exit code and the end of its output, with the path of a file that
               holds all of a long one. Gives up after SECONDS
@@ -168,6 +175,120 @@ def delivers_now(host: Host) -> bool:
     agent's next prompt, unless the person asked for them to be typed (`--push`).
     """
     return host.capabilities.holds_while_draft or push_wanted()
+
+
+# What the agent's program is called, as part of its command line.
+AGENT_PROGRAM = "claude"
+# Programs that start another one: the agent is then named by a later argument.
+LAUNCHERS = frozenset({"node", "nodejs", "bun", "deno", "env", "direnv", "npx"})
+SHELLS = frozenset(
+    {"sh", "bash", "zsh", "fish", "dash", "ksh", "csh", "tcsh", "nu", "xonsh", "elvish"}
+)
+# What may sit between the terminal and the agent without exec'ing it: a wrapper script
+# run by one of these hides the agent from the command line, so it proves nothing.
+WRAPPERS = (
+    LAUNCHERS
+    | SHELLS
+    | {"python", "python3", "perl", "ruby", "uv", "uvx", "nix", "npm", "pnpm", "yarn"}
+)
+# How long the Host may take to say what is in front. Past it the answer is "unknown":
+# a wedged Host must not hold up the side shell's prompt.
+FOREGROUND_TIMEOUT = 2.0
+
+
+def program_name(argv: tuple[str, ...]) -> str:
+    """The name of the program in front, as a person would say it (no path, no login dash)."""
+    return Path(argv[0]).name.lstrip("-") if argv else ""
+
+
+def agent_in_front(argv: tuple[str, ...]) -> bool | None:
+    """Whether the program in front is the agent; None when it cannot be told.
+
+    False only on evidence: a shell that was not started to run something, or a full
+    command line of a program that is neither the agent nor a wrapper that could be
+    running it. The agent is named by the program's own path, or by an argument of a
+    wrapper (a shell with a script, an interpreter, a launcher); an argument of any other
+    program names a file, not the agent. One bare word is weak evidence, as a Host that
+    sees only names (tmux) gives it, and an install may be called anything: only a shell
+    is trusted.
+    """
+    if not argv:
+        return None
+    # The program itself, by its whole path: an install may be a file named for its
+    # version inside a folder named for the agent.
+    if AGENT_PROGRAM in argv[0].lower():
+        return True
+    name = program_name(argv)
+    if name in SHELLS and not shell_runs_something(argv[1:]):
+        return False
+    if name in WRAPPERS:
+        # What it runs is the agent when its arguments name it; otherwise it may hide it.
+        return True if any(AGENT_PROGRAM in arg.lower() for arg in argv[1:]) else None
+    # Any other program is itself, whatever its arguments are called (`vim CLAUDE.md`).
+    return None if len(argv) == 1 else False
+
+
+# Shell options that take the next word as their value, so that word is not a script.
+SHELL_OPTIONS_WITH_VALUE = frozenset({"--rcfile", "--init-file", "--emulate"})
+
+
+def shell_runs_something(args: tuple[str, ...]) -> bool:
+    """Whether a shell was started to run a script or a `-c` command, not to take input.
+
+    A shell given neither is at its prompt, or will be once what it runs ends: what is
+    typed there is run as a command.
+    """
+    skip = False
+    for arg in args:
+        if skip:
+            skip = False
+        elif arg == "--":
+            # What follows are the script and its arguments, when there are any.
+            return arg is not args[-1]
+        elif arg.startswith("--"):
+            skip = arg in SHELL_OPTIONS_WITH_VALUE
+        elif arg.startswith(("-", "+")):
+            # A cluster of one-letter options, as in `-ic` or `-iO extglob`.
+            letters = arg[1:]
+            if "s" in letters:
+                # Commands come from standard input: the words after it are not a script.
+                return False
+            if "c" in letters:
+                return True
+            skip = "o" in letters or "O" in letters
+        else:
+            return True
+    return False
+
+
+def foreground_within(host: Host, terminal: str) -> tuple[str, ...]:
+    """What the Host says is in front, or nothing when it fails or takes too long."""
+    answer: list[tuple[str, ...]] = []
+
+    def ask() -> None:
+        try:
+            answer.append(host.foreground_argv(terminal))
+        except (OSError, SideError):
+            pass
+
+    # A thread left behind by a hung Host must not keep the process alive.
+    asking = threading.Thread(target=ask, daemon=True)
+    asking.start()
+    asking.join(FOREGROUND_TIMEOUT)
+    return answer[0] if answer else ()
+
+
+def not_typed_because(host: Host, terminal: str) -> str | None:
+    """Why text for the agent must not be typed into its terminal now; None when it may.
+
+    The terminal outlives the agent: after Claude quits, what is typed there goes to
+    the shell or whatever else is in front. Only a program known not to be the agent
+    stops delivery; a Host that cannot tell leaves it as it was.
+    """
+    argv = foreground_within(host, terminal)
+    if agent_in_front(argv) is not False:
+        return None
+    return f"{program_name(argv) or 'something'} is in front in {terminal}, not Claude"
 
 
 def spool_record(spool: Path, record: dict) -> None:
@@ -467,6 +588,22 @@ def read_hook() -> dict:
     return hook if isinstance(hook, dict) else {}
 
 
+# How many sessions a terminal remembers having run, the latest last.
+SESSIONS_KEPT = 8
+
+
+def sessions_seen(record: dict | None) -> list[str]:
+    """The session ids a terminal's .session record names, oldest first."""
+    if not record:
+        return []
+    seen = record.get("seen")
+    ids = [s for s in seen if isinstance(s, str)] if isinstance(seen, list) else []
+    latest = record.get("session_id")
+    if isinstance(latest, str) and latest and latest not in ids:
+        ids.append(latest)
+    return ids
+
+
 def remember_session(terminal: str, hook: dict) -> None:
     """Keep which Claude session this terminal runs, and how to start it again."""
     session = hook.get("session_id")
@@ -483,6 +620,12 @@ def remember_session(terminal: str, hook: dict) -> None:
     }
     spool = spool_dir(terminal)
     private_dir(spool)
+    # Remembered beside the latest, so that a nested `claude -p` run does not make the
+    # session it interrupted look like a new one when it prompts again.
+    before = [
+        s for s in sessions_seen(read_record(spool / SESSION_FILE)) if s != session
+    ]
+    record["seen"] = [*before, session][-SESSIONS_KEPT:]
     tmp = spool / f"{SESSION_FILE}.tmp"
     tmp.write_text(json.dumps(record))
     tmp.replace(spool / SESSION_FILE)
@@ -706,8 +849,28 @@ def recover_claims(spool: Path) -> None:
                 pass
 
 
+def earlier_session(terminal: str, hook: dict) -> str | None:
+    """The session this terminal ran before, when the hook is for a different one.
+
+    None for the same session, for a terminal with no session recorded, and for a hook
+    that names none (`side digest` typed by hand). A resumed session may or may not keep
+    its id, and /clear gives a new one; either way a different id is taken at its word.
+    One this terminal has run before is not new: a nested `claude -p` run takes the
+    record over for a prompt, and the session it interrupted comes back after it.
+    """
+    session = hook.get("session_id")
+    if not isinstance(session, str) or not session:
+        return None
+    record = read_record(spool_dir(terminal) / SESSION_FILE)
+    before = (record or {}).get("session_id")
+    if session in sessions_seen(record):
+        return None
+    return before if isinstance(before, str) and before else None
+
+
 def digest(hook: dict | None = None) -> None:
     terminal = current_host().own_terminal()
+    earlier = earlier_session(terminal, hook or {})
     try:
         remember_session(terminal, hook or {})
     except OSError:
@@ -724,7 +887,7 @@ def digest(hook: dict | None = None) -> None:
     # Records are named by the time they finished, so this interleaves the shells.
     found.sort(key=lambda item: item[:2])
     try:
-        show_digest(terminal, found)
+        show_digest(terminal, found, earlier)
     except BaseException:
         for _, _, path in found:
             unclaim(path)
@@ -733,7 +896,16 @@ def digest(hook: dict | None = None) -> None:
         path.unlink(missing_ok=True)
 
 
-def show_digest(terminal: str, found: list[tuple[str, int, Path]]) -> None:
+# Said once, above what a new session in the terminal was not there for. Failures stay in.
+EARLIER_SESSION_NOTE = (
+    "A new Claude session started in this terminal (the one before it was {before}). "
+    "What follows was recorded before this session's first prompt here, so it has not seen it:"
+)
+
+
+def show_digest(
+    terminal: str, found: list[tuple[str, int, Path]], earlier: str | None = None
+) -> None:
     entries = [
         {**entry, "shell": slot}
         for _, slot, path in found
@@ -745,6 +917,7 @@ def show_digest(terminal: str, found: list[tuple[str, int, Path]]) -> None:
         if (running := current_running(terminal, slot))
     ]
     parts = [
+        EARLIER_SESSION_NOTE.format(before=earlier[:8]) if earlier and entries else "",
         format_digest(entries),
         *(format_running(running, slot, len(busy) > 1) for slot, running in busy),
     ]
@@ -1162,12 +1335,15 @@ def tell(
     """
     terminal = owner()
     host = current_host()
-    # Typed now, or kept for the digest (see delivers_now).
+    # Typed now, or kept for the digest (see delivers_now). Also kept when the agent is
+    # not what is in front in its terminal: typed there, the text would reach something else.
     now = delivers_now(host)
     slot = slot or 1
     where = "the side shell" if slot == 1 else f"side shell {slot}"
     # The person's words go whole; only lines of output are cut to length.
     if only_note is not None:
+        why = not_typed_because(host, terminal) if now else None
+        typed = now and why is None
         lines = [f"Said from {where} with `tell`: {only_note}"]
         what = only_note
     else:
@@ -1180,18 +1356,22 @@ def tell(
             )
         record = log[-1]
         printed = result_output(spool, shell_name(terminal, slot), record).split("\n")
+        # Asked only now: collecting the output can wait on a recording, and the agent
+        # may have quit in the meantime.
+        why = not_typed_because(host, terminal) if now else None
+        typed = now and why is None
         # The hook already sent this failure's result line (`.noted` holds its id):
         # send only what that left out, the output, and nothing when there is none.
         noted = read_record(spool / ".noted")
         if not note and noted and noted.get("id") == record.get("id"):
             found = captured(spool, record)
             if found is not None and found.capture is not None and found.lines == []:
-                has = "has" if now else "will get, with its next prompt,"
+                has = "has" if typed else "will get, with its next prompt,"
                 print(
                     f"The agent already {has} this failure, which printed nothing: {record['cmd'][:80]}"
                 )
                 return 0
-            sent = "sent" if now else "queued"
+            sent = "sent" if typed else "queued"
             header = f"Output of the failure already {sent} from {where} with `tell`: {record['cmd']}"
         else:
             header = f"Sent from {where} with `tell`: {format_result(record)}"
@@ -1207,8 +1387,13 @@ def tell(
         ]
         what = record["cmd"]
     text = "\n".join(lines)
-    if not now:
+    if not typed:
         spool_record(spool_dir(terminal, slot), {"text": text})
+        if why:
+            print(
+                f"Not typed: {why}. Kept for the agent's next prompt: {what[:80]}",
+            )
+            return 0
         print(
             f"Kept for the agent's next prompt: {what[:80]}\n"
             f"Nothing is typed into the agent's terminal on {host.name}: it cannot tell a "
@@ -1288,6 +1473,18 @@ def note(slot: int, failed: str | None) -> int:
         # one joins them, as it is not typed either.
         if failed is not None:
             spool_record(spool, failure_record(spool, failed))
+        return 0
+    if why := not_typed_because(host, terminal):
+        # Left in the spool, as where nothing is typed: the next digest carries it.
+        if failed is not None:
+            spool_record(spool, failure_record(spool, failed))
+            print(
+                f"side: not typed, {why}. The failure is kept for the agent's next prompt."
+            )
+        elif any(spool.glob("*.json")):
+            print(
+                f"side: not typed, {why}. Its commands are kept for the agent's next prompt."
+            )
         return 0
     if failed is not None:
         flag = f" --shell {slot}" if slot > 1 else ""

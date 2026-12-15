@@ -171,10 +171,34 @@ focused kitty window, so run `side` in the window you are watching.
   agent's terminal, and a plain terminal emulator can do neither.
 - Claude Code only. The hook, the session lookup for `side fork` and the plugin are built around
   it.
-- `side` delivers to the terminal, not to the Claude session in it. If you quit Claude and leave
-  the terminal open, a failure note is typed at the shell prompt, where zsh would try to run it
-  (read from the code, not tested). A fresh session in the same terminal also gets the digest of
-  commands that ran for the earlier one. This is an open issue.
+- `side` finds the agent by its terminal, and a terminal can outlive the session in it. Two checks
+  cover that, and neither has been tried with a real Claude session yet.
+  - Before `side` types anything into the agent's terminal (a failure, the closing note, `tell`,
+    or any note under `--push`), it asks the Host which program is in front there. If that is
+    known not to be Claude, such as a shell prompt after you quit Claude, nothing is typed. The
+    record stays in the spool for the next digest, and the side shell prints one line saying so.
+    A program counts as Claude when its own path names `claude`, or when it is a wrapper (a
+    shell running a script, `node`, `env`, `uv run` and the like) with `claude` in its
+    arguments. It counts as not Claude when it is a shell at its prompt, or any other program
+    with its arguments, such as `vim CLAUDE.md`. A wrapper whose arguments do not name `claude`
+    could be hiding it, so that is unknown. Herdr reports the whole command line. tmux reports
+    only the program's name, so there only a bare shell is taken as not Claude, and any other
+    name (`node`, a version number) as unknown. When the Host cannot tell, or takes more than
+    two seconds, text is typed as before.
+  - On Herdr, `hc send` holds a message while the agent's input box has a draft. The check is
+    made once, before the send starts. If you quit Claude during that hold, the held text can
+    still be typed at the shell afterwards; `side` cannot recall it.
+  - `side digest` compares the session id the prompt hook reports with the one recorded for the
+    terminal. When they differ, the digest starts with one line saying a new session began in
+    this terminal and that what follows was recorded before its first prompt, with the first eight
+    characters of the earlier id. The commands, failures and `tell` messages are all still listed. `/clear`
+    starts a new session. Whether `claude --resume` keeps its id was not checked; if it does not,
+    the line shows up on the first prompt after a resume, which is true but not needed. Resuming
+    the same session in the same terminal gives no line. The terminal remembers the last few
+    session ids it ran, and an id it has run before gives no line either: a nested `claude -p`
+    run uses its own id for a prompt, and the session it interrupted must not look new when it
+    comes back. The cost is that going back to an older session (`--resume`) after another one
+    has run is not noticed, and the records in between are shown to it without the line.
 - `side fork` copies the session that last received a prompt in the agent's terminal, found by the
   hook. After `/clear` it names the old session until the next prompt. A nested `claude -p` run
   from the agent's terminal overwrites that record; unset `HC_TERMINAL_ID`

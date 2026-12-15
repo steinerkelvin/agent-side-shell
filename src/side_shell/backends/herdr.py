@@ -87,6 +87,10 @@ class HerdrHost:
             foreground_argv=tuple(front.get("argv") or ()),
         )
 
+    def foreground_argv(self, terminal: str) -> tuple[str, ...]:
+        found = self.lookup(terminal)
+        return found.foreground_argv if found and found.live else ()
+
     def read(self, name: str, lines: int | None = None) -> str:
         count = HISTORY_LINES if lines is None else str(lines)
         try:
