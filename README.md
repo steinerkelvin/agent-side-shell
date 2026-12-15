@@ -179,9 +179,11 @@ focused kitty window, so run `side` in the window you are watching.
   (`TMUX_PANE` on tmux) for such a call.
   Quitting Claude in the fork closes its pane. An agent that starts a fork cannot pass
   `--permission-mode auto`.
-- tmux: nothing here has been run against a real Claude Code or Codex session on tmux. Whether a
-  line break typed with `send-keys` acts as a newline in Claude's input box, and whether the
-  digest hook fires on a prompt there, are assumed, not checked. Only tmux 3.7b was tested; the
+- tmux: it has been used with a real Claude Code session in the default mode, where notes wait
+  for the digest. `--push` has only been run against a stand-in for the agent, so whether a line
+  break typed with `send-keys` acts as a newline in Claude's input box is assumed, not checked.
+  Codex was not tried. Inside a Herdr terminal, tmux or not, `side` uses the Herdr backend; set
+  `SIDE_HOST=tmux` to use tmux there. Only tmux 3.7b was tested; the
   commands used need 3.0 or later. Pane ids start at `%0` on every server and again after a
   restart, so each tmux server, and each run of one, keeps its own spools.
 - kitty: tested only with an isolated Herdr core and kitty on a virtual display, and a stand-in
