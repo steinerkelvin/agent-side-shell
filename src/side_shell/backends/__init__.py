@@ -21,6 +21,13 @@ class SideError(Exception):
     pass
 
 
+class PlaceRefused(SideError):
+    """A Host that places a terminal as it starts refused the place, and it is certain
+    that no terminal was started: the program answered with an error. Only this is
+    answered by trying another place; a time limit that ran out, or any outcome that
+    is not known, is not, because the terminal may exist."""
+
+
 Runner = Callable[..., subprocess.CompletedProcess[str]]
 # Where a new view of a terminal goes: split to the right of the focused one, split
 # below it, in a tab of its own (a window, in tmux), or in an OS window of its own.

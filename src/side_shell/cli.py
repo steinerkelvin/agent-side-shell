@@ -839,7 +839,9 @@ def start_placed(
     """
     try:
         return start(where.place or "right"), where
-    except SideError as error:
+    except backends.PlaceRefused as error:
+        # Only a refusal that is known to have started nothing: after a time limit
+        # that ran out the terminal may exist, and a second one must not be started.
         if (
             where.demanded
             or not where.rest

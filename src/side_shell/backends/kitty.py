@@ -46,6 +46,7 @@ from side_shell.backends import (
     Place,
     Problem,
     Runner,
+    PlaceRefused,
     SideError,
     Terminal,
 )
@@ -457,7 +458,11 @@ class KittyHost(Remote):
             if place == "tab":
                 where += ["--type=tab"]
             else:
-                require_splits(tab, self.socket, place, f"window_id:{parent}")
+                try:
+                    require_splits(tab, self.socket, place, f"window_id:{parent}")
+                except SideError as error:
+                    # Before anything is launched.
+                    raise PlaceRefused(str(error)) from error
                 where += ["--next-to", f"id:{parent}", LOCATIONS[place]]
         # The window starts with kitty's environment, not this process's: what the
         # program needs is named. Not focused: focus is the Viewer's.
@@ -468,10 +473,14 @@ class KittyHost(Remote):
             *argv,
         )  # fmt: skip
         window = result.stdout.strip()
-        if result.returncode != 0 or not window.isdigit():
-            raise SideError(
+        if result.returncode != 0:
+            # kitty answered with an error: no window was made. (No answer in time is
+            # a plain SideError from remote(): the window may exist.)
+            raise PlaceRefused(
                 f"kitty @ launch failed: {result.stderr.strip() or result.returncode}"
             )
+        if not window.isdigit():
+            raise SideError(f"kitty @ launch gave no window id: {window[:80]!r}")
         return window
 
     def stop(self, address: str) -> None:

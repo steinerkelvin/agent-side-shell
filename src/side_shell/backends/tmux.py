@@ -32,6 +32,7 @@ from side_shell.backends import (
     Place,
     Problem,
     Runner,
+    PlaceRefused,
     SideError,
     Terminal,
 )
@@ -129,7 +130,8 @@ class TmuxHost:
             "tmux", *where, "-c", cwd, "-P", "-F", "#{pane_id}", "--", *prefix, *argv
         )
         if result.returncode != 0:
-            raise SideError(result.stderr.strip() or "tmux could not start a pane")
+            # tmux answered with an error: no pane was made.
+            raise PlaceRefused(result.stderr.strip() or "tmux could not start a pane")
         pane = result.stdout.strip()
         named = self.run("tmux", "set-option", "-p", "-t", pane, NAME_OPTION, name)
         if named.returncode != 0:

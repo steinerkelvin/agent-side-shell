@@ -13,7 +13,7 @@ import time
 import unittest
 from unittest import mock
 
-from side_shell import cfork
+from side_shell import backends, cfork
 from side_shell import cli
 
 
@@ -693,7 +693,7 @@ class ForkTests(OpenTests):
         def start(place: str) -> str:
             tried.append(place)
             if place != "tab":
-                raise cli.SideError("No space for new pane.")
+                raise backends.PlaceRefused("No space for new pane.")
             return "%9"
 
         where = cli.Choice("down", rest=("right", "tab"))
@@ -708,9 +708,17 @@ class ForkTests(OpenTests):
             ),
         )
 
+    def test_a_start_whose_outcome_is_not_known_is_not_tried_again(self):
+        # kitty did not answer in time: the window may exist, so no second one.
+        host = mock.Mock(places_at_start=True)
+        start = mock.Mock(side_effect=cli.SideError("kitty did not answer in 5s"))
+        with self.assertRaisesRegex(cli.SideError, "did not answer"):
+            cli.start_placed(host, cli.Choice("right", rest=("down", "tab")), start)
+        start.assert_called_once_with("right")
+
     def test_a_place_a_flag_demanded_is_not_replaced(self):
         host = mock.Mock(places_at_start=True)
-        start = mock.Mock(side_effect=cli.SideError("No space for new pane."))
+        start = mock.Mock(side_effect=backends.PlaceRefused("No space for new pane."))
         where = cli.Choice("down", demanded=True)
         with self.assertRaisesRegex(cli.SideError, "No space"):
             cli.start_placed(host, where, start)
@@ -720,7 +728,7 @@ class ForkTests(OpenTests):
         # Herdr starts the terminal first and places it after: a start that fails
         # there has nothing to do with the place.
         host = mock.Mock(places_at_start=False)
-        start = mock.Mock(side_effect=cli.SideError("hc run failed"))
+        start = mock.Mock(side_effect=backends.PlaceRefused("hc run failed"))
         with self.assertRaisesRegex(cli.SideError, "hc run failed"):
             cli.start_placed(host, cli.Choice("right", rest=("down", "tab")), start)
         start.assert_called_once_with("right")
