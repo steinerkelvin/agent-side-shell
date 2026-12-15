@@ -5,7 +5,7 @@
     {
       "name": "side-shell",
       "source": "./plugin",
-      "description": "Hands Claude what ran in its side shell at each prompt, and shows a band while Herdr holds a `tell` back"
+      "description": "Hands Claude what ran in your side shell at each prompt, teaches it to read and explain `side`, and lets `side fork` copy the running session into a pane beside it"
     }
   ]
 }

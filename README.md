@@ -8,6 +8,10 @@ you pasting anything. A failed command reaches the agent as a message. Quiet com
 your next prompt. The agent can also read what any command printed, wait for one that is still
 running, and send text into the shell.
 
+`side fork` does the same for a second agent. One command opens a copy of the conversation you are
+in, beside the original, in the same folder and with the same environment. You can try another
+approach, or ask a side question, without losing your place and without looking up a session id.
+
 It is for people who use Claude Code in a terminal on Linux. It works with the Herdr app, with tmux,
 and with kitty, either on its own or showing the terminals of a Herdr core. A Herdr core without the
 app can also show the side shell in a new window of a plain terminal, such as Ghostty.
@@ -26,7 +30,9 @@ place, as for `side fork`: `cfork --down` is `side fork --down`, and `cfork --wi
 `~/.zshrc` first.
 
 Then install the Claude Code plugin. It carries the hook that hands the agent your quiet commands
-at each prompt, and `side fork` needs it to find the session to copy:
+at each prompt, and `side fork` needs it to find the session to copy. It also carries a skill
+that tells the agent how to read the side shell, what the lines `side` prints mean, and how to
+explain your setup and its settings to you:
 
 ```
 /plugin marketplace add steinerkelvin/agent-side-shell
@@ -120,6 +126,35 @@ side ls                   # per shell: state, folder, running or last command, u
 `side output` of a long output prints the end and the path of a file that holds all of it.
 `side screen` prints the shell's current screen, which also works for full-screen programs. `side
 send TEXT` types text into the shell and presses Enter. `side --help` lists every option.
+
+## Fork a session
+
+Claude Code can start a session as a copy of another one, but doing it by hand takes several
+steps: find the id of the session you are in, open another terminal, go to the same folder, load
+the same environment and profile, and run `claude --resume <id> --fork-session`. `side fork` is
+those steps in one command, and it puts the copy where you can see both:
+
+```sh
+side fork                                  # a copy of this conversation, beside it
+side fork "try it with a queue instead"    # the copy starts with this message
+cfork                                      # the same, in a new tab where there is one
+side fork --down -- --model opus           # a place flag; what follows -- goes to claude
+```
+
+- **The original goes on untouched.** The fork is a session of its own, in a terminal of its own,
+  with its own side shells. Taken while the agent works, it holds the conversation up to its last
+  saved step.
+- **Same folder, same environment.** The fork starts where the session started, with that
+  folder's direnv environment if it is allowed, and with the same Claude profile
+  (`CLAUDE_CONFIG_DIR`).
+- **No session id to find.** The plugin's hook notes which session runs in each terminal, so
+  `side fork` knows the one to copy. It needs one prompt sent in that terminal first.
+- **It goes where a side shell goes:** right, below, a new tab or a new window, by the same flags
+  and the same `preferred_place` setting (see Places).
+- **From a side shell too.** `side fork` typed there forks the agent's session, not the shell.
+- **A key in the Herdr app.** The `side-fork` mod runs it for the focused terminal.
+- **`--notify`,** under Herdr, tells the original agent when the fork is blocked, failed or has
+  exited, so it can hand a task to a fork and hear back.
 
 ## Places
 
@@ -668,6 +703,7 @@ tried was not tried.
   fails to start after the shell started leaves the shell running and `side` exits with 0, unless
   `--window` asked for it.
 - The plugin has not been installed from the marketplace or loaded in a live Claude Code session.
+  Its skill (`plugin/skills/side-shell/SKILL.md`) is new and has not been tried with an agent.
   That the digest hook fires on a prompt, and the held-tells band under Herdr, are untested.
 - The Nix package has not been built from this repository yet: `nix build`, `nix flake check` and
   `nix profile add` have not been run, only an evaluation. Only `x86_64-linux` was evaluated. The
