@@ -1989,6 +1989,32 @@ def parse_slot(text: str) -> int:
     return slot
 
 
+def config_command(args: list[str]) -> int:
+    """`side config`, `side config set KEY VALUE`, `side config unset KEY`."""
+    try:
+        match args:
+            case []:
+                print("\n".join(config.describe(os.environ)))
+            case ["set", key, value]:
+                print(config.change(os.environ, key, value))
+            case ["unset", key]:
+                print(config.change(os.environ, key, None))
+            case _:
+                print(
+                    "side: usage: side config | side config set KEY VALUE"
+                    " | side config unset KEY. See side --help.",
+                    file=sys.stderr,
+                )
+                return 2
+    except SideError as error:
+        print(f"side: {error}", file=sys.stderr)
+        return 1
+    except OSError as error:
+        print(f"side: {config.path(os.environ)}: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
 def main() -> int:
     args = sys.argv[1:]
     if args[:1] in (
@@ -1997,6 +2023,8 @@ def main() -> int:
         return run_tool(args)
     if args[:1] == ["mods"]:
         return mods.main(args[1:])
+    if args[:1] == ["config"] and not {"-h", "--help"} & set(args):
+        return config_command(args[1:])
     if args == ["digest"]:
         # A hook runs on every prompt: printing nothing must never break a session.
         try:
