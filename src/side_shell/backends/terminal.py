@@ -45,6 +45,8 @@ HOW_TO_SET = (
 NOT_WINDOWS = frozenset(
     {"tmux", "screen", "zellij", "sshd", "sshd-session", "mosh-server"}
 )
+# What Linux adds to /proc/PID/exe when the program's file was replaced or removed.
+DELETED = " (deleted)"
 # How far up from the attach command a terminal emulator is looked for.
 MAX_PARENTS = 64
 # How long a new terminal has to fail before it counts as started.
@@ -162,6 +164,10 @@ def runnable(pid: int, proc: Path, search: str) -> str | None:
         program = os.readlink(proc / str(pid) / "exe")
     except OSError:
         program = (command_line(proc, pid) or [""])[0]
+    # Linux marks the file of a program replaced on disk while it runs (an upgrade):
+    # the file it names now, if any, is the new one.
+    replaced = program.endswith(DELETED)
+    program = program.removesuffix(DELETED)
     if not program:
         return None
     try:
@@ -174,7 +180,10 @@ def runnable(pid: int, proc: Path, search: str) -> str | None:
     env = process_env(pid, proc)
     if env is None or not (env.get("DISPLAY") or env.get("WAYLAND_DISPLAY")):
         return None
-    return name if shutil.which(name, path=search) else program
+    if shutil.which(name, path=search):
+        return name
+    # A replaced file that is gone (removed by an upgrade) cannot be started.
+    return None if replaced and not os.access(program, os.X_OK) else program
 
 
 def detect(
@@ -225,6 +234,9 @@ class TerminalViewer:
         self.settings = settings
         # The terminal, once found: `detect` looks through every process.
         self.found: tuple[list[str], str] | SideError | None = None
+        # Whether the terminal was found by `detect`: its path is a program, never a
+        # command line with {} in it.
+        self.detected = False
 
     def config(self) -> config.Settings:
         # Read when first needed: picking this Viewer must not fail on the file.
@@ -259,6 +271,7 @@ class TerminalViewer:
             program = detect(self.host, agent, self.environ)
             if program is None:
                 raise NoTerminal(f"detect found no terminal that shows {agent}")
+            self.detected = True
             return [program], f"{where} = {DETECT}"
         try:
             words = shlex.split(value)
@@ -273,7 +286,7 @@ class TerminalViewer:
         """The command line that opens a window attached to the terminal."""
         words, _ = self.terminal()
         attach = self.host.attach_argv(address)
-        if not any(PLACEHOLDER in word for word in words):
+        if self.detected or not any(PLACEHOLDER in word for word in words):
             return [*words, "-e", *attach]
         joined = shlex.join(attach)
         argv: list[str] = []

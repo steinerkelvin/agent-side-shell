@@ -305,6 +305,15 @@ class TerminalChoiceTests(unittest.TestCase):
                 self.assertEqual(found.call_count, 1)
                 self.assertEqual(found.call_args.args[1], "t2")
 
+    def test_a_detected_program_with_braces_in_its_path_is_not_a_template(self):
+        program = "/opt/my term/{}/term"
+        with (
+            mock.patch.dict(os.environ, {"HC_TERMINAL_ID": "t2", "SIDE_OWNER": ""}),
+            mock.patch.object(terminal_backend, "detect", return_value=program),
+        ):
+            view = viewer({"SIDE_TERMINAL": "detect"})
+            self.assertEqual(view.command("t9"), [program, "-e", "hc", "attach", "t9"])
+
     def test_detect_that_finds_nothing_is_as_nothing_set_and_says_so(self):
         with (
             mock.patch.dict(os.environ, {"HC_TERMINAL_ID": "t2", "SIDE_OWNER": ""}),
@@ -482,6 +491,8 @@ class DetectTests(unittest.TestCase):
         for exe, comm in (
             ("/usr/bin/tmux", "tmux: server"),
             ("/usr/bin/screen", None),
+            # Installed under its version: only its name says what it is.
+            ("/usr/bin/screen-4.9.1", "screen"),
             ("/usr/bin/zellij", None),
             ("/usr/sbin/sshd", None),
             ("/usr/lib/sshd-session", None),
@@ -504,6 +515,28 @@ class DetectTests(unittest.TestCase):
         # WAYLAND_DISPLAY is a display too.
         (self.proc.root / "100" / "environ").write_bytes(b"WAYLAND_DISPLAY=wl-0\0")
         self.assertEqual(self.detect(), GHOSTTY)
+
+    def test_a_terminal_whose_program_was_replaced_while_it_runs(self):
+        # An upgrade replaces the file; Linux then adds " (deleted)" to the link.
+        installed = self.bin.parent / "opt" / "term"
+        installed.parent.mkdir()
+        installed.write_text("#!/bin/sh\n")
+        installed.chmod(0o755)
+        for exe, on_path, found in (
+            (GHOSTTY, "ghostty", "ghostty"),
+            (str(installed), None, str(installed)),
+            ("/gone/bin/term", None, None),
+        ):
+            with self.subTest(exe):
+                for entry in list(self.proc.root.iterdir()):
+                    for file in entry.iterdir():
+                        file.unlink()
+                    entry.rmdir()
+                if on_path:
+                    self.on_path(on_path)
+                self.proc.add(100, 1, [exe], exe=exe + " (deleted)", DISPLAY=":5")
+                self.proc.add(101, 100, ["hc", "attach", "t2"], tty=PTS, **CORE)
+                self.assertEqual(self.detect(), found)
 
     def test_a_process_that_cannot_be_read_is_passed_over(self):
         self.ghostty_showing("hc", "attach", "t2")
