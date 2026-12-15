@@ -27,6 +27,7 @@ from dataclasses import dataclass
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import signal
 import subprocess
@@ -93,6 +94,20 @@ def short_tempdir(prefix: str) -> str:
     if len(base) > 24:
         base = "/tmp"
     return tempfile.mkdtemp(prefix=prefix, dir=base)
+
+
+# The line `side` prints about a shell: "side shell 1 (t3) opened to the right in tmux.",
+# "side shell 1 is already running (t3). ...", "fork 2 (t5) opened in a new tab in kitty."
+SHELL_LINE = re.compile(
+    r"^(?:side shell|fork) \d+ (?:is already running )?\((\S+)\)", re.MULTILINE
+)
+
+
+def printed_address(printed: str) -> str:
+    """The address in the line `side` printed about the shell."""
+    found = SHELL_LINE.findall(printed)
+    assert len(found) == 1, f"no single shell line in {printed!r}"
+    return found[0]
 
 
 def wait_for(check, timeout: float = 10.0, interval: float = 0.1):

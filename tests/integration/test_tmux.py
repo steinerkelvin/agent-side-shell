@@ -155,7 +155,7 @@ class TmuxSideShellTests(unittest.TestCase):
     def test_a_side_shell_opens_to_the_right_and_has_the_focus(self):
         out = self.side(cli.open_shell)
         shell = self.shell_pane()
-        self.assertIn(f"side shell 1: {shell}", out)
+        self.assertEqual(out, f"side shell 1 ({shell}) opened to the right in tmux.\n")
         self.assertNotEqual(shell, self.agent)
         # One window with the agent's pane and the shell's pane, side by side.
         self.assertEqual(len(self.windows()), 1)
@@ -182,7 +182,9 @@ class TmuxSideShellTests(unittest.TestCase):
     def test_a_side_shell_opens_as_a_tab_in_a_window_of_its_own(self):
         out = self.side(cli.open_shell, None, False, "tab")
         shell = self.shell_pane()
-        self.assertIn(f"side shell 1: {shell}", out)
+        self.assertEqual(
+            out, f"side shell 1 ({shell}) opened in a new window in tmux.\n"
+        )
         windows = self.windows()
         self.assertEqual(len(windows), 2)
         # The agent's window keeps its one pane; the shell is alone in the new window
@@ -191,13 +193,74 @@ class TmuxSideShellTests(unittest.TestCase):
         active = [window for flag, window in windows if flag == "1"]
         self.assertEqual(self.panes_of(active[0]), [shell])
 
+    def pane_edges(self) -> dict[str, tuple[int, int, int, int]]:
+        """Each pane of the agent's window: left, top, width, height."""
+        rows = self.tmux.run(
+            "list-panes",
+            "-t",
+            "agent",
+            "-F",
+            "#{pane_id} #{pane_left} #{pane_top} #{pane_width} #{pane_height}",
+        )
+        return {
+            pane: (int(left), int(top), int(width), int(height))
+            for pane, left, top, width, height in (r.split() for r in rows.splitlines())
+        }
+
+    def test_a_side_shell_opens_below(self):
+        out = self.side(cli.open_shell, None, False, "down")
+        shell = self.shell_pane()
+        self.assertEqual(out, f"side shell 1 ({shell}) opened below in tmux.\n")
+        edges = self.pane_edges()
+        self.assertCountEqual(edges, [self.agent, shell])
+        # The same columns, one above the other.
+        self.assertEqual(edges[shell][0], edges[self.agent][0])
+        self.assertEqual(edges[shell][2], edges[self.agent][2])
+        self.assertGreater(edges[shell][1], edges[self.agent][1])
+        self.type("echo DOWN-$((40 + 2))", "DOWN-42")
+
+    def test_a_place_tmux_cannot_give_is_refused_and_starts_nothing(self):
+        done = self.cli("--window")
+        self.assertEqual(done.returncode, 1)
+        self.assertEqual(done.stdout, "")
+        self.assertEqual(
+            done.stderr,
+            "side: --window not possible here (tmux cannot open a new OS window).\n",
+        )
+        self.assertEqual(self.panes_of("agent"), [self.agent])
+        self.assertEqual(len(self.windows()), 1)
+        self.assertIsNone(cli.live_address(cli.shell_name(self.agent)))
+        # --bottom is no place at all.
+        done = self.cli("--bottom")
+        self.assertEqual(done.returncode, 2)
+        self.assertEqual(
+            done.stderr,
+            "side: unknown option --bottom. Places are --right, --down, --tab,"
+            " --window. See side --help.\n",
+        )
+        # Nothing names a place: the first one tmux can do, to the right.
+        self.write_config('preferred_place = ["window", "down"]\n')
+        done = self.cli()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        shell = self.shell_pane()
+        self.assertEqual(
+            done.stdout,
+            "window not possible here (tmux cannot open a new OS window).\n"
+            f"side shell 1 ({shell}) opened below in tmux.\n",
+        )
+
+    def write_config(self, text: str) -> None:
+        folder = Path(self.tmux.root / "home" / ".config" / "side")
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "config.toml").write_text(text)
+
     def test_side_with_a_shell_already_open_only_focuses_it(self):
         shell = self.open()
         self.tmux.run("select-pane", "-t", self.agent)
         out = self.side(cli.open_shell)
         self.assertEqual(self.shell_pane(), shell)
         self.assertEqual(len(self.panes_of("agent")), 2)
-        self.assertIn(f"side shell 1: {shell}", out)
+        self.assertEqual(out, f"side shell 1 ({shell}) focused in tmux.\n")
         active = self.tmux.run("display-message", "-p", "-t", "agent", "#{pane_id}")
         self.assertEqual(active.strip(), shell)
 
@@ -368,7 +431,7 @@ class TmuxSideShellTests(unittest.TestCase):
             "owner=unset push=unset",
         )
         # ... but a `side new` typed there opens a sibling that pushes too.
-        self.type("side new", "side shell 2:")
+        self.type("side new", "side shell 2 (")
         second = self.shell_pane(2)
         cli.current_host().send(cli.shell_name(self.agent, 2), "false")
         self.assertTrue(

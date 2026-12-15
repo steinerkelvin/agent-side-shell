@@ -13,6 +13,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import socket
 import subprocess
@@ -21,6 +22,7 @@ import unittest
 from unittest import mock
 
 from side_shell import backends, cli
+from side_shell.backends import SideError
 from side_shell.backends.herdr import HerdrViewer
 from side_shell.backends.kitty import KittyHost, KittyViewer, live_sockets
 from tests.integration.support import (
@@ -29,6 +31,7 @@ from tests.integration.support import (
     XDG_VARS,
     headless_kitty,
     isolated_herdr,
+    printed_address,
     wait_for,
     without,
 )
@@ -116,8 +119,10 @@ class KittyViewerTests(unittest.TestCase):
             contextlib.redirect_stdout(out),
         ):
             cli.open_shell(place=place)  # type: ignore[arg-type]
-        self.assertRegex(out.getvalue(), r"^side shell 1: \S+\n$")
-        return out.getvalue().split()[-1]
+        self.assertRegex(
+            out.getvalue(), r"^side shell 1 \(\S+\) opened .* in kitty\.\n$"
+        )
+        return printed_address(out.getvalue())
 
     def side_in_a_fresh_process(self, *args: str) -> str:
         done = subprocess.run(
@@ -146,6 +151,17 @@ class KittyViewerTests(unittest.TestCase):
         self.wait_for_text(side["id"], "SIDE-42")
         self.assertNotIn("SIDE-42", self.text(AGENT_WINDOW))
 
+    def test_a_side_shell_opens_in_a_split_below(self):
+        address = self.open_shell(place="down")
+        side = self.side_window(address)
+        (tab,) = self.tabs()
+        self.assertEqual({w["id"] for w in tab["windows"]}, {AGENT_WINDOW, side["id"]})
+        # One above the other: the same width.
+        agent = next(w for w in tab["windows"] if w["id"] == AGENT_WINDOW)
+        self.assertEqual(agent["columns"], side["columns"])
+        self.core.run("send", cli.shell_name(self.agent, 1), "echo DOWN-$((40 + 2))")
+        self.wait_for_text(side["id"], "DOWN-42")
+
     def test_a_side_shell_opens_in_a_tab(self):
         address = self.open_shell(place="tab")
         side = self.side_window(address)
@@ -166,7 +182,7 @@ class KittyViewerTests(unittest.TestCase):
         self.assertEqual(self.active_window(), AGENT_WINDOW)
         # A new process knows only the address: it must find the window, not open one.
         printed = self.side_in_a_fresh_process()
-        self.assertEqual(printed, f"side shell 1: {address}\n")
+        self.assertEqual(printed, f"side shell 1 ({address}) focused in kitty.\n")
         self.assertEqual(len(self.windows()), 2)
         self.assertEqual(self.active_window(), side["id"])
 
@@ -179,7 +195,7 @@ class KittyViewerTests(unittest.TestCase):
         self.wait_for_text(side["id"], f"SOCKET-{self.kitty.address}")
         self.kitty.remote("focus-window", "--match", f"id:{AGENT_WINDOW}")
         self.core.run("send", shell, "side")
-        self.wait_for_text(side["id"], f"side shell 1: {address}")
+        self.wait_for_text(side["id"], f"side shell 1 ({address}) focused in kitty.")
         self.assertEqual(len(self.windows()), 2)
         self.assertEqual(self.active_window(), side["id"])
 
@@ -240,7 +256,7 @@ class KittyViewerTests(unittest.TestCase):
             self.assertIsInstance(cli.current_viewer(cli.current_host()), KittyViewer)
             with contextlib.redirect_stdout(io.StringIO()) as out:
                 cli.open_shell()
-        address = out.getvalue().split()[-1]
+        address = printed_address(out.getvalue())
         self.assertEqual(self.side_window(address)["cmdline"][1:], ["attach", address])
 
     def test_window_opens_an_os_window(self):
@@ -254,9 +270,11 @@ class KittyViewerTests(unittest.TestCase):
         self.assertEqual(len([w for t in own["tabs"] for w in t["windows"]]), 1)
 
 
-@unittest.skipIf(MISSING_HOST, f"not installed: {', '.join(MISSING_HOST)}")
-class KittyHostTests(unittest.TestCase):
+class KittyAlone(unittest.TestCase):
     """kitty alone: the agent (`cat`) runs in a kitty window, and so does the side shell."""
+
+    # kitty settings for the test's kitty, over the helper's own.
+    OPTIONS: dict[str, str] = {}
 
     def setUp(self) -> None:
         stack = contextlib.ExitStack()
@@ -273,7 +291,9 @@ class KittyHostTests(unittest.TestCase):
             XDG_RUNTIME_DIR=str(root / "run"),
             PATH=f"{root / 'bin'}{os.pathsep}{env['PATH']}",
         )
-        self.kitty = stack.enter_context(headless_kitty("cat", env=env))
+        self.kitty = stack.enter_context(
+            headless_kitty("cat", env=env, options=self.OPTIONS)
+        )
         self.assertTrue(wait_for(lambda: self.windows()), "kitty has no window")
         pid = self.kitty.socket.name.removeprefix("kitty-")
         # From here on, this process is `side` typed in the agent's window.
@@ -314,14 +334,21 @@ class KittyHostTests(unittest.TestCase):
     def open(self, **kwargs) -> str:
         with contextlib.redirect_stdout(io.StringIO()) as out:
             cli.open_shell(**kwargs)
-        self.assertRegex(out.getvalue(), r"side shell \d+: \d+\n$")
-        return out.getvalue().split()[-1]
+        self.printed = out.getvalue()
+        self.assertRegex(self.printed, r"side shell \d+ \(\d+\) opened .*\n$")
+        return printed_address(self.printed)
 
     def type(self, line: str, shows: str, slot: int = 1) -> None:
         host = cli.current_host()
         host.send(cli.shell_name(str(AGENT_WINDOW), slot), line)
         self.wait_for_text(host.window(cli.shell_name(str(AGENT_WINDOW), slot)), shows)
 
+    def tabs(self) -> list[dict]:
+        return [t for o in self.listing() for t in o["tabs"]]
+
+
+@unittest.skipIf(MISSING_HOST, f"not installed: {', '.join(MISSING_HOST)}")
+class KittyHostTests(KittyAlone):
     # Tests
 
     def test_it_is_picked_from_the_window_alone(self):
@@ -350,6 +377,19 @@ class KittyHostTests(unittest.TestCase):
         assert found is not None
         self.assertTrue(cli.is_recorder(found.foreground_argv))
         self.assertEqual(cli.current_host().foreground_argv("1"), ("cat",))
+
+    def test_down_opens_below(self):
+        address = self.open(place="down")
+        self.assertEqual(
+            self.printed, f"side shell 1 ({address}) opened below in kitty.\n"
+        )
+        (tab,) = self.tabs()
+        self.assertEqual(
+            {w["id"] for w in tab["windows"]}, {AGENT_WINDOW, int(address)}
+        )
+        self.assertEqual(
+            self.window(address)["columns"], self.window(str(AGENT_WINDOW))["columns"]
+        )
 
     def test_tab_and_window(self):
         self.open(place="tab")
@@ -420,9 +460,67 @@ class KittyHostTests(unittest.TestCase):
     def test_a_side_typed_in_the_side_shell_finds_its_window(self):
         address = self.open()
         self.kitty.remote("focus-window", "--match", f"id:{AGENT_WINDOW}")
-        self.type("side", f"side shell 1: {address}")
+        self.type("side", f"side shell 1 ({address}) focused in kitty.")
         self.assertEqual(len(self.windows()), 2)
         self.assertTrue(self.window(address)["is_focused"])
+
+
+@unittest.skipIf(MISSING_HOST, f"not installed: {', '.join(MISSING_HOST)}")
+class KittyTallLayoutTests(KittyAlone):
+    """kitty in its tall layout, splits enabled too: side splits only in splits."""
+
+    OPTIONS = {"enabled_layouts": "tall,splits"}
+
+    def test_with_no_flag_it_opens_a_tab_and_says_how_to_split(self):
+        (tab,) = self.tabs()
+        self.assertEqual(tab["layout"], "tall")
+        address = self.open()
+        hint = (
+            f"To split, run: kitty @ --to {self.kitty.address} goto-layout"
+            f" --match window_id:{AGENT_WINDOW} splits"
+        )
+        self.assertEqual(
+            self.printed,
+            "right and down not possible here (kitty layout tall).\n"
+            f"{hint}\n"
+            f"side shell 1 ({address}) opened in a new tab in kitty.\n",
+        )
+        self.assertEqual(len(self.tabs()), 2)
+        # The layout is the person's: side left it as it was.
+        self.assertEqual(self.tabs()[0]["layout"], "tall")
+        # The command it printed switches the agent's tab, from anywhere.
+        subprocess.run(
+            shlex.split(hint.removeprefix("To split, run: ")),
+            env=self.environ,
+            check=True,
+            timeout=30,
+        )
+
+        def agents_tab() -> dict:
+            (found,) = [
+                t
+                for t in self.tabs()
+                if AGENT_WINDOW in [w["id"] for w in t["windows"]]
+            ]
+            return found
+
+        self.assertEqual(agents_tab()["layout"], "splits")
+        address = self.open(new=True, place="down")
+        self.assertIn(int(address), [w["id"] for w in agents_tab()["windows"]])
+
+    def test_a_split_demanded_is_refused_and_starts_nothing(self):
+        for place in ("right", "down"):
+            with (
+                self.subTest(place),
+                self.assertRaisesRegex(
+                    SideError,
+                    rf"^--{place} not possible here \(kitty layout tall\)\. To split,"
+                    " run: kitty @ ",
+                ),
+            ):
+                cli.open_shell(place=place)
+        self.assertEqual(len(self.windows()), 1)
+        self.assertIsNone(cli.live_address(cli.shell_name(str(AGENT_WINDOW))))
 
 
 @unittest.skipIf(MISSING, f"not installed: {', '.join(MISSING)}")
@@ -454,7 +552,7 @@ class KittyStartedElsewhereTests(unittest.TestCase):
                 contextlib.redirect_stdout(io.StringIO()) as out,
             ):
                 cli.open_shell(place="tab")
-                address = out.getvalue().split()[-1]
+                address = printed_address(out.getvalue())
                 core.run("send", cli.shell_name(agent, 1), "echo ENV-$((40 + 2))")
 
             def side_window() -> dict | None:

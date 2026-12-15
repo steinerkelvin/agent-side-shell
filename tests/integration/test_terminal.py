@@ -1,11 +1,15 @@
 """`side` under an isolated Herdr core with no Herdr app window, on a private display:
 the side shell opens in a new window of a plain terminal that runs `hc attach`.
 
-`herdr-app` is a stand-in that says there is no window, as in a session with no app.
+`herdr-app` is a stand-in that says there is no window, as in a session with no app
+(or, where a test says so, one whose window does not show the agent's terminal).
 `side` runs as its own process, as a person types it, and starts the terminal itself;
 the display helper ends that terminal afterwards. kitty is told to listen on a socket
 in a temporary folder so the test can ask it what its window runs and shows; Ghostty
 cannot be asked, so its window is found through the processes it started.
+
+`detect` is tried with a terminal the test starts on the private display, attached to
+the agent's terminal as a person's would be.
 """
 
 import contextlib
@@ -16,10 +20,13 @@ import shutil
 import subprocess
 import time
 import unittest
+from unittest import mock
 
 from side_shell import cli
+from side_shell.backends.terminal import HOW_TO_SET
 from tests.integration.support import (
     isolated_herdr,
+    printed_address,
     private_display,
     wait_for,
 )
@@ -35,6 +42,7 @@ class TerminalWindowTests(unittest.TestCase):
     def setUp(self) -> None:
         stack = contextlib.ExitStack()
         self.addCleanup(stack.close)
+        self.stack = stack
         self.core = stack.enter_context(isolated_herdr("side-itest-term"))
         bin_dir = write_side_command(self.core.root / "bin")
         fake = self.core.root / "fake-bin"
@@ -51,31 +59,80 @@ class TerminalWindowTests(unittest.TestCase):
         self.environ = {**self.display.env, "HC_TERMINAL_ID": self.agent}
         stack.enter_context(contextlib.chdir(self.core.root / "home"))
 
-    def side(self, *args: str, **environ: str) -> str:
-        """`side` typed in the agent's terminal; what it printed."""
-        done = subprocess.run(
+    def run_side(self, *args: str, **environ: str) -> subprocess.CompletedProcess[str]:
+        """`side` typed in the agent's terminal. A variable given as None is unset."""
+        env = {**self.environ, **environ}
+        return subprocess.run(
             ["side", *args],
-            env={**self.environ, **environ},
+            env={key: value for key, value in env.items() if value is not None},
             capture_output=True,
             text=True,
             timeout=60,
         )
+
+    def side(self, *args: str, **environ: str) -> str:
+        """`side` typed in the agent's terminal; what it printed."""
+        done = self.run_side(*args, **environ)
         self.assertEqual(done.returncode, 0, done.stderr)
         return done.stdout
 
-    def opened(self, printed: str) -> str:
+    def opened(self, printed: str, terminal: str = "kitty") -> str:
         """The address of the side shell `side` said it opened a window for."""
-        lines = printed.splitlines()
-        self.assertEqual(len(lines), 3, printed)
-        address = lines[2].split()[-1]
+        address = printed_address(printed)
         self.assertEqual(
-            lines[:2],
+            printed, f"side shell 1 ({address}) opened in a new {terminal} window.\n"
+        )
+        return address
+
+    def no_window(self, printed: str, *notes: str) -> str:
+        """The address of the side shell `side` said it started with no window, after
+        the notes."""
+        address = printed_address(printed)
+        self.assertEqual(
+            printed.splitlines(),
             [
-                "Opened a new terminal window for it.",
-                f"Attach it with: hc attach {address}",
+                *notes,
+                f"side shell 1 ({address}) started with no window. Attach it with:",
+                f"hc attach {address}",
             ],
         )
         return address
+
+    def shell_started(self) -> bool:
+        with mock.patch.dict(os.environ, self.environ, clear=True):
+            return cli.live_address(cli.shell_name(self.agent, 1)) is not None
+
+    def app_without_the_agent(self) -> None:
+        """A Herdr app whose window shows another terminal, not the agent's."""
+        listing = json.dumps(
+            {"spaces": [{"tabs": [{"terminals": [{"terminal": "t99", "pane": "p1"}]}]}]}
+        )
+        app = Path(self.core.env["PATH"].split(os.pathsep)[0], "herdr-app")
+        app.write_text(f"#!/bin/sh\necho '{listing}'\n")
+
+    def start_on_display(self, *argv: str) -> None:
+        """A terminal the person has open, on the private display. It is ended first
+        on the way out, then whatever it started goes with the display."""
+        process = subprocess.Popen(
+            argv,
+            env=self.display.env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+
+        def end() -> None:
+            process.terminate()
+            try:
+                process.wait(10)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(10)
+
+        self.stack.callback(end)
+        found = wait_for(lambda: self.attaching(self.agent), timeout=20)
+        self.assertEqual(len(found), 1, self.display.processes())
 
     def attaching(self, address: str) -> list[int]:
         """The live processes on the display that run `hc attach <address>`."""
@@ -155,12 +212,9 @@ class TerminalWindowTests(unittest.TestCase):
         # A second `side` finds the shell open and opens no second window.
         again = self.side()
         self.assertEqual(
-            again.splitlines(),
-            [
-                "Already running, in a window side cannot find, if any.",
-                f"Attach it with: hc attach {address}",
-                f"side shell 1: {address}",
-            ],
+            again,
+            f"side shell 1 is already running ({address}). side did not open a window"
+            f" for it this time. To see it: hc attach {address}\n",
         )
         time.sleep(SETTLE_SECONDS)
         self.assertEqual(len(list(sockets.glob("k-*"))), 1)
@@ -172,20 +226,20 @@ class TerminalWindowTests(unittest.TestCase):
         sockets.mkdir()
         kitty = f"kitty --config NONE --listen-on unix:{sockets}/k-{{kitty_pid}}"
         printed = self.side("--no-window", SIDE_TERMINAL=kitty)
-        self.assertIn("No window opened (--no-window).\nAttach it with:", printed)
+        self.no_window(printed, "No window opened (--no-window).")
         self.write_config("open_window = false\n")
         printed = self.side("new", SIDE_TERMINAL=kitty)
         self.assertIn("No window opened (open_window = false in", printed)
+        self.assertIn("side shell 2 (", printed)
         time.sleep(SETTLE_SECONDS)
         self.assertEqual(list(sockets.glob("k-*")), [])
         self.assertEqual(self.display.processes(), [])
 
     def test_a_terminal_that_fails_leaves_the_shell_running(self):
         printed = self.side(SIDE_TERMINAL="false")
-        first, attach, second = printed.splitlines()
-        address = second.split()[-1]
-        self.assertEqual(first, "No window opened: false exited at once with status 1.")
-        self.assertEqual(attach, f"Attach it with: hc attach {address}")
+        address = self.no_window(
+            printed, "No window opened: false exited at once with status 1."
+        )
         got = json.loads(self.core.run("get", address, "--json"))
         self.assertEqual(got["state"], "live")
 
@@ -199,25 +253,98 @@ class TerminalWindowTests(unittest.TestCase):
             ["side"], env=environ, capture_output=True, text=True, timeout=60
         )
         self.assertEqual(done.returncode, 0, done.stderr)
-        first, attach, second = done.stdout.splitlines()
-        address = second.split()[-1]
-        self.assertEqual(first, "No Herdr app window to show it in.")
-        self.assertEqual(attach, f"Attach it with: hc attach {address}")
+        self.no_window(done.stdout, "No Herdr app window to show it in.")
+        self.assertEqual(self.display.processes(), [])
+
+    def test_with_no_terminal_set_no_window_opens(self):
+        # kitty and Ghostty may well be on PATH: side does not guess.
+        printed = self.side(SIDE_TERMINAL=None, TERMINAL=None)
+        self.no_window(
+            printed, "window not possible here (no terminal set).", HOW_TO_SET
+        )
+        time.sleep(SETTLE_SECONDS)
+        self.assertEqual(self.display.processes(), [])
+
+    def test_a_place_a_plain_window_cannot_give_is_refused_and_starts_nothing(self):
+        for flag in ("--tab", "--right", "--down"):
+            with self.subTest(flag):
+                done = self.run_side(flag, SIDE_TERMINAL="false")
+                self.assertEqual((done.returncode, done.stdout), (1, ""))
+                self.assertRegex(
+                    done.stderr,
+                    rf"^side: {flag} not possible here \(a plain terminal window"
+                    r" cannot open [^)]*\)\.\n$",
+                )
+        done = self.run_side("--window", SIDE_TERMINAL=None, TERMINAL=None)
+        self.assertEqual(done.returncode, 1)
+        self.assertEqual(
+            done.stderr,
+            f"side: --window not possible here (no terminal set). {HOW_TO_SET}\n",
+        )
+        self.assertFalse(self.shell_started())
+        self.assertEqual(self.display.processes(), [])
+
+    def test_an_app_that_does_not_show_the_agent_is_as_no_app(self):
+        self.app_without_the_agent()
+        # A display: the plain terminal window rule, here with no terminal set.
+        printed = self.side(SIDE_TERMINAL=None, TERMINAL=None)
+        self.no_window(
+            printed, "window not possible here (no terminal set).", HOW_TO_SET
+        )
+        # No display: no window, and why.
+        environ = {
+            key: value
+            for key, value in self.environ.items()
+            if key not in ("DISPLAY", "WAYLAND_DISPLAY")
+        }
+        done = subprocess.run(
+            ["side", "new"], env=environ, capture_output=True, text=True, timeout=60
+        )
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(
+            done.stdout.splitlines()[0],
+            "The Herdr app does not show the agent's terminal.",
+        )
+        self.assertIn("side shell 2 (", done.stdout)
+
+    @unittest.skipUnless(shutil.which("kitty"), "kitty is not installed")
+    def test_with_the_app_not_showing_the_agent_the_set_terminal_opens(self):
+        self.app_without_the_agent()
+        address = self.opened(self.side(SIDE_TERMINAL="kitty --config NONE"))
+        self.assertTrue(wait_for(lambda: self.attaching(address), timeout=20))
+
+    def test_detect_with_no_terminal_showing_the_agent_opens_none(self):
+        printed = self.side(SIDE_TERMINAL="detect")
+        self.no_window(
+            printed,
+            f"window not possible here (detect found no terminal that shows"
+            f" {self.agent}).",
+            HOW_TO_SET,
+        )
         self.assertEqual(self.display.processes(), [])
 
     @unittest.skipUnless(shutil.which("kitty"), "kitty is not installed")
-    def test_with_nothing_named_kitty_on_path_is_used(self):
-        for name in ("SIDE_TERMINAL", "TERMINAL"):
-            self.environ.pop(name, None)
-        address = self.opened(self.side())
+    def test_detect_finds_the_kitty_showing_the_agent(self):
+        self.start_on_display("kitty", "--config", "NONE", "hc", "attach", self.agent)
+        self.write_config('terminal = "detect"\n')
+        address = self.opened(self.side(SIDE_TERMINAL=None, TERMINAL="xterm"))
         found = wait_for(lambda: self.attaching(address), timeout=20)
         self.assertEqual(len(found), 1, self.display.processes())
         above = self.parents(found[0])[:3]
         self.assertTrue(any("kitty" in name for name in above), above)
 
     @unittest.skipUnless(shutil.which("ghostty"), "ghostty is not installed")
+    def test_detect_finds_the_ghostty_showing_the_agent(self):
+        self.start_on_display("ghostty", "-e", "hc", "attach", self.agent)
+        address = self.opened(self.side(SIDE_TERMINAL="detect"), "Ghostty")
+        found = wait_for(lambda: self.attaching(address), timeout=20)
+        self.assertEqual(len(found), 1, self.display.processes())
+        above = self.parents(found[0])[:3]
+        self.assertTrue(any("ghostty" in name for name in above), above)
+
+    @unittest.skipUnless(shutil.which("ghostty"), "ghostty is not installed")
     def test_ghostty_shows_the_side_shell(self):
-        address = self.opened(self.side(SIDE_TERMINAL="ghostty"))
+        address = self.opened(self.side(SIDE_TERMINAL="ghostty"), "Ghostty")
         found = wait_for(lambda: self.attaching(address), timeout=20)
         self.assertEqual(len(found), 1, self.display.processes())
         # A packaged Ghostty may run as a wrapper's name, `.ghostty-wrapped`.
