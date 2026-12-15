@@ -196,11 +196,14 @@ def server_of(host: Host, environ: Mapping[str, str]) -> dict[str, str | None]:
     """What tells the Host's server from another one, for comparing two processes.
 
     More than a window is started with: the runtime folder, where a server's socket is
-    looked for by default, counts even when it is not set here.
+    looked for by default, counts even when it is not set here. Not when a socket is
+    named outright (HC_SOCKET): that one is the server, whatever the folder.
     """
     core = core_of(host, environ)
-    if not core:
-        return core
+    if not core or core.get("HC_SOCKET"):
+        return {
+            name: value for name, value in core.items() if name != "XDG_RUNTIME_DIR"
+        }
     return {**core, "XDG_RUNTIME_DIR": environ.get("XDG_RUNTIME_DIR") or None}
 
 
@@ -693,12 +696,15 @@ def showing(
         if left <= 0:
             break
         viewer = KittyViewer(host, run, {**environ, "SIDE_KITTY_SOCKET": address})
+        # The short limit is the search's: the Viewer handed back keeps the usual one.
         viewer.seconds = min(LIST_SECONDS, left)
         try:
             listing = viewer.listing()
         except SideError:
             # Not kitty, remote control refused, or no answer: nothing it shows can be used.
             continue
+        finally:
+            viewer.seconds = REMOTE_SECONDS
         for os_window, tab, window in windows_of(listing or []):
             if shows(window, terminal, argv, core):
                 if focused(os_window, tab, window):

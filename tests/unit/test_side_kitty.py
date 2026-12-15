@@ -720,6 +720,29 @@ class SearchLimitTests(unittest.TestCase):
                 self.assertEqual(live_sockets(path, time.monotonic() + 5), [path])
                 self.assertEqual(live_sockets(path, time.monotonic() - 1), [])
 
+    def test_a_socket_named_outright_is_the_server_whatever_the_folder(self):
+        host = HerdrHost(done)
+        core = kitty_backend.server_of(host, {"HC_SOCKET": "/s/core"})
+        self.assertNotIn("XDG_RUNTIME_DIR", core)
+        with mock.patch.object(
+            kitty_backend,
+            "process_env",
+            return_value={"HC_SOCKET": "/s/core", "XDG_RUNTIME_DIR": "/run/user/7"},
+        ):
+            self.assertTrue(ON_CORE(7, core))
+
+    def test_the_viewer_found_keeps_the_usual_time_limit(self):
+        attach = shown(3, ["hc", "attach", "t2"], focused=True)
+        screens = Screens(app=False, kitties={"unix:/k/a": os_windows(attach)})
+        environ = {"HC_TERMINAL_ID": "t2"}
+        with (
+            mock.patch.dict(os.environ, environ, clear=True),
+            mock.patch.object(kitty_backend, "live_sockets", return_value=["/k/a"]),
+        ):
+            view = backends.select_viewer(HerdrHost(screens), screens, environ)
+        self.assertIsInstance(view, KittyViewer)
+        self.assertEqual(view.seconds, kitty_backend.REMOTE_SECONDS)
+
     def test_the_runtime_folder_tells_servers_apart_even_when_unset_here(self):
         host = HerdrHost(done)
         core = kitty_backend.server_of(host, {"HC_SESSION": "a"})
