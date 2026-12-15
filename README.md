@@ -12,6 +12,8 @@ running, and send text into the shell.
 in, beside the original, in the same folder and with the same Claude profile. You can try another
 approach, or ask a side question, without losing your place and without looking up a session id.
 
+![side fork typed at Claude Code's prompt: a second Claude opens beside it and answers from the same conversation](docs/fork.gif)
+
 It is for people who use Claude Code in a terminal on Linux. It works with the Herdr app, with tmux,
 and with kitty, either on its own or showing the terminals of a Herdr core. A Herdr core without the
 app can also show the side shell in a new window of a plain terminal, such as Ghostty.
@@ -128,8 +130,6 @@ side ls                   # per shell: state, folder, running or last command, u
 send TEXT` types text into the shell and presses Enter. `side --help` lists every option.
 
 ## Fork a session
-
-![side fork typed at Claude Code's prompt: a second Claude opens beside it and answers from the same conversation](docs/fork.gif)
 
 Claude Code can copy a conversation in two ways of its own. `/branch` switches the terminal you
 are in to the copy, so the original leaves the screen until you resume it. `/fork` runs the copy
