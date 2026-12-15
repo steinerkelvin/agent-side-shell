@@ -479,6 +479,31 @@ def live_address(name: str) -> str | None:
     return found.address if found and found.live else None
 
 
+# When the shell now in a slot started. What ran there before it has no output left.
+STARTED_FILE = ".started"
+
+
+def mark_started(spool: Path) -> None:
+    tmp = spool / f"{STARTED_FILE}.tmp"
+    tmp.write_text(f"{time.time():.6f}")
+    tmp.replace(spool / STARTED_FILE)
+
+
+def output_gone(path: Path) -> bool:
+    """Whether a waiting record is from a shell that a new one in its slot has replaced.
+
+    That shell's log and recordings went when the new one started, so the digest must
+    not send the agent to read them. Told from the record's name, which is the time it
+    was written and stays in front through a claim, so a record that comes back from a
+    claim is judged the same way.
+    """
+    try:
+        started = float((path.parent / STARTED_FILE).read_text())
+        return float(path.name.split(".json")[0]) < started
+    except (OSError, ValueError):
+        return False
+
+
 def start_shell(
     terminal: str, slot: int, place: Place = "right", push: bool = False
 ) -> str:
@@ -491,6 +516,7 @@ def start_shell(
     for name in ("log.jsonl", ".read", ".last"):
         (spool / name).unlink(missing_ok=True)
     shutil.rmtree(recorder.out_dir(spool), ignore_errors=True)
+    mark_started(spool)
     host = current_host()
     viewer = current_viewer(host)
     # The side shell's own `side`, and its hook, use the same Host and Viewer; what the
@@ -732,6 +758,10 @@ def shell_tag(slot: int) -> str:
     return f"shell={slot} " if slot > 1 else ""
 
 
+# After a command whose shell has been replaced by a new one in the same slot.
+GONE_MARK = " (output not kept)"
+
+
 def format_digest(entries: list[dict]) -> str:
     """Quiet commands as rows, then any messages left by `tell` where nothing is typed."""
     commands = [e for e in entries if "text" not in e]
@@ -741,12 +771,25 @@ def format_digest(entries: list[dict]) -> str:
         # Only the newest quiet ones are listed; a failure always is, wherever it is.
         quiet = [n for n, e in enumerate(commands) if not e.get("failed")]
         dropped = set(quiet[:-MAX_COMMANDS])
+        listed = [e for n, e in enumerate(commands) if n not in dropped]
         rows = [
             f"- {shell_tag(e.get('shell', 1))}"
             f"exit={e['exit']} dur={e['dur']}s cwd={e['cwd']} cmd={e['cmd']}"
-            for n, e in enumerate(commands)
-            if n not in dropped
+            f"{GONE_MARK if e.get('gone') else ''}"
+            for e in listed
         ]
+        gone = sum(1 for e in listed if e.get("gone"))
+        if gone == len(listed):
+            printed = (
+                "What they printed was not kept: that side shell has been replaced."
+            )
+        elif gone:
+            printed = (
+                "What they printed: `side output --unread`, "
+                "except those marked as not kept."
+            )
+        else:
+            printed = "What they printed: `side output --unread`."
         omitted = len(dropped)
         suffix = f" ({omitted} older omitted)" if omitted else ""
         parts.append(
@@ -754,7 +797,7 @@ def format_digest(entries: list[dict]) -> str:
                 [
                     f"Commands run in the side shell since the last message{suffix}:",
                     *rows,
-                    "What they printed: `side output --unread`.",
+                    printed,
                 ]
             )
         )
@@ -912,7 +955,7 @@ def show_digest(
     terminal: str, found: list[tuple[str, int, Path]], earlier: str | None = None
 ) -> None:
     entries = [
-        {**entry, "shell": slot}
+        {**entry, "shell": slot, "gone": "text" not in entry and output_gone(path)}
         for _, slot, path in found
         if (entry := read_record(path))
     ]

@@ -481,6 +481,9 @@ class CommandTests(unittest.TestCase):
         cli.write_cursor(self.spool(1), 1)
         self.capture(1, "1.5", b"old")
         (self.spool(1) / ".last").write_text("{}")
+        quiet = {"exit": 0, "dur": 0.1, "cwd": "/x", "cmd": "old"}
+        (self.spool(1) / "7.json").write_text(json.dumps(quiet))
+        (self.spool(1) / "8.json").write_text(json.dumps({"text": "hi"}))
         calls = []
         fake = lambda *argv: calls.append(argv) or done(json.dumps({"address": "t9"}))  # noqa: E731
         with (
@@ -492,6 +495,10 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(cli.read_cursor(self.spool(1)), 0)
         self.assertFalse((self.spool(1) / "out").exists())
         self.assertFalse((self.spool(1) / ".last").exists())
+        # A command still waiting for a digest stays, and is known to predate this shell.
+        self.assertTrue(cli.output_gone(self.spool(1) / "7.json"))
+        self.assertTrue(cli.output_gone(self.spool(1) / "7.json.claimed"))
+        self.assertFalse(cli.output_gone(self.spool(1) / "99999999999.5.json"))
         # The shell runs under the recorder, run as a file by this interpreter.
         self.assertEqual(calls[0][-4:-2], ("-I", cli.RECORDER))
         self.assertEqual(Path(calls[0][-2]).name, "zsh")

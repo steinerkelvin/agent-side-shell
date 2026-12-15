@@ -124,6 +124,29 @@ class DigestTests(unittest.TestCase):
             cli.digest()
         return output.getvalue()
 
+    def gone(self, name: str, cmd: str) -> None:
+        # Written before the shell now in the slot started.
+        self.record(name, cmd)
+        (self.spool / ".started").write_text("1.5")
+
+    def test_commands_of_a_replaced_shell_are_not_sent_to_read_their_output(self):
+        self.gone("1.json", "earlier")
+        shown = self.digest()
+        self.assertIn("cmd=earlier (output not kept)", shown)
+        self.assertNotIn("side output", shown)
+        self.assertIn("was not kept", shown)
+
+    def test_a_mix_says_which_output_is_gone(self):
+        self.gone("1.json", "earlier")
+        self.record("2.json", "later")
+        (self.spool / "0.5.json").write_text(json.dumps({"text": "said before"}))
+        shown = self.digest()
+        self.assertNotIn("said before (output", shown)
+        lines = shown.splitlines()
+        self.assertTrue(lines[1].endswith("cmd=earlier (output not kept)"))
+        self.assertTrue(lines[2].endswith("cmd=later"))
+        self.assertIn("`side output --unread`, except those marked", lines[3])
+
     def test_reports_in_order_once(self):
         self.record("2.json", "second")
         self.record("1.json", "first")
