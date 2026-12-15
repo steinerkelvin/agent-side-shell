@@ -182,8 +182,10 @@ active tab of the focused kitty window. When the `splits` layout is not enabled 
 the line says to add `enabled_layouts splits,*` to `kitty.conf` instead.
 
 **Turning windows off.** `open_window = false` in the config file, or `--no-window` for one call,
-takes `window` out of every order, the built-in one too. `--window` for one call still opens one,
-even with `open_window = false`. `--window` together with `--no-window` is an error.
+takes `window` out of every order, the built-in one too. When `preferred_place` names `window`,
+the skip line says so, as in `window not possible here (--no-window).` `--window` for one call
+still opens one, even with `open_window = false`. `--window` together with `--no-window` is an
+error.
 `--no-window` is accepted under every setup. Where no new OS window could open anyway it changes
 nothing.
 
@@ -386,8 +388,11 @@ ancestor whose controlling terminal differs from the client's. It is refused whe
 screen, zellij, sshd, sshd-session or mosh-server, or when it has neither `DISPLAY` nor
 `WAYLAND_DISPLAY` in its environment. The result is turned into a program that can be started: Nix
 wraps programs as `.name-wrapped`, so the plain name is used when it is on `PATH`, and otherwise
-the path of the executable. This reads `/proc`, so it works on Linux only, and only for your own
-processes. A process it cannot read is passed over.
+the path of the executable. A terminal whose program file was replaced while it runs (an upgrade)
+gets the plain name too, or the new file at the same path; when neither exists, detection found
+nothing. A detected path is always a program: a `{}` in it is not the placeholder. This reads
+`/proc`, so it works on Linux only, and only for your own processes. A process it cannot read is
+passed over.
 
 When there is no such client, or no emulator can be established, the result is the same as with
 nothing set, with the first line changed to say that detection found nothing:
@@ -471,10 +476,12 @@ refused. Unsetting a key that is not set changes nothing and says so.
 
 The standard library cannot write TOML, so `set` and `unset` edit the line of that key (or the
 lines of an array that spans several) and leave everything else as it was, comments included. A
-comment at the end of the replaced line stays. Comment lines inside an old array stay above the
-new line. For `unset`, a comment at the end of the removed line becomes a line of its own, so it
-is not lost, and it can look stray afterwards. A new key goes after the last top-level key, or else
-above the first table. After the edit, the text must parse and give the value meant, and the file
+comment at the end of the replaced line stays. Every comment inside an old array, whole lines and
+comments at the end of a line, stays above the new line, each on a line of its own. For `unset`, a
+comment at the end of the removed line becomes a line of its own, so it is not lost, and it can
+look stray afterwards. A key written as several dotted keys (`terminal.a = 1`, which `side`
+refuses) is set on the first of those lines and taken off the others. A value that is not valid
+UTF-8 is refused. A new key goes after the last top-level key, or else above the first table. After the edit, the text must parse and give the value meant, and the file
 must be one `side` would accept. Otherwise nothing is changed. That means a good `set` can repair
 a wrong value in the file, but nothing here repairs a file that is not valid TOML.
 
@@ -547,7 +554,9 @@ tried was not tried.
   terminal, and it turned the Nix-wrapped names (`.kitty-wrapped`, `.ghostty-wrapped`) into plain
   program names. Not tried: Wayland, a real desktop, `i3-sensible-terminal`, the `{}` placeholder
   with a real terminal, and a multiplexer or ssh login as the thing `detect` must refuse (that is
-  only covered by unit tests with a made-up `/proc`).
+  only covered by unit tests with a made-up `/proc`). Only the programs listed under detect are
+  refused: an `hc attach` typed in a shell inside another Herdr terminal, or run under dtach or
+  abduco, can make `detect` take the Herdr core or that program for the terminal.
 - Claude Code only. The hook, the session lookup for `side fork` and the plugin are built around
   it.
 - `side` finds the agent by its terminal, and a terminal can outlive the session in it. Two checks
@@ -624,10 +633,12 @@ tried was not tried.
   hand with `hc attach <terminal>` is matched to its core through `/proc`, so off Linux only a
   window that `side` opened is found.
 - `side config`: `set` and `unset` were tested by unit tests on temporary files (comments,
-  multi-line arrays, a missing file, CRLF line endings, a planted link) and through the real command
-  line in one integration test. They replace a symlinked `config.toml` with a plain file. The
-  comment left by `unset` can look stray. A terminal that fails to start after the shell started
-  leaves the shell running and `side` exits with 0.
+  multi-line arrays, dotted keys, a missing file, CRLF line endings, Unicode line separators, a
+  value that is not UTF-8, a planted link) and through the real command line in one integration
+  test. They replace a symlinked `config.toml` with a plain file. The comment left by `unset` can
+  look stray. Two `side config set` run at the same moment are not locked against each other: the
+  file is never half written, but one of the two changes can be lost. A terminal that fails to
+  start after the shell started leaves the shell running and `side` exits with 0.
 - The plugin has not been installed from the marketplace or loaded in a live Claude Code session.
   That the digest hook fires on a prompt, and the held-tells band under Herdr, are untested.
 - The Nix package has not been built from this repository yet: `nix build`, `nix flake check` and
