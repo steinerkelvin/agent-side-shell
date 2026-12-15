@@ -241,6 +241,18 @@ class StartTests(unittest.TestCase):
         with self.assertRaisesRegex(SideError, "launch failed: Error: no such program"):
             kitty_host.start("side-1", ["zsh"], parent="1", cwd="/w")
 
+    def test_only_an_answer_from_kitty_is_a_refusal_that_started_nothing(self):
+        kitty_host, kitty = host()
+        kitty.launch = done("", 1, "Error: no such program\n")
+        with self.assertRaises(backends.PlaceRefused):
+            kitty_host.start("side-1", ["zsh"], parent="1", cwd="/w")
+        # The client was killed (SIGTERM): kitty may have made the window, so this is
+        # not a refusal, and no other place is tried after it.
+        kitty.launch = done("", -15, "")
+        with self.assertRaisesRegex(SideError, "ended by signal 15") as caught:
+            kitty_host.start("side-1", ["zsh"], parent="1", cwd="/w")
+        self.assertNotIsInstance(caught.exception, backends.PlaceRefused)
+
     def test_kitty_not_answering_says_how_to_listen(self):
         kitty = Kitty()
         kitty.ls = done("", 1, UNREACHABLE)

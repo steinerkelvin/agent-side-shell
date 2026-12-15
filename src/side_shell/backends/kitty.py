@@ -473,6 +473,9 @@ class KittyHost(Remote):
             *argv,
         )  # fmt: skip
         window = result.stdout.strip()
+        if result.returncode < 0:
+            # The kitty client was killed: kitty may have made the window all the same.
+            raise SideError(f"kitty @ launch was ended by signal {-result.returncode}")
         if result.returncode != 0:
             # kitty answered with an error: no window was made. (No answer in time is
             # a plain SideError from remote(): the window may exist.)

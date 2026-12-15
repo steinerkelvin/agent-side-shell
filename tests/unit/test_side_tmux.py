@@ -220,6 +220,21 @@ class StartTests(unittest.TestCase):
                 "x", ["sh"], parent="%1", cwd="/w"
             )
 
+    def test_only_an_answer_from_tmux_is_a_refusal_that_started_nothing(self):
+        with self.assertRaises(backends.PlaceRefused):
+            TmuxHost(FakeTmux(fail={"split-window"})).start(
+                "x", ["sh"], parent="%1", cwd="/w"
+            )
+
+        # The client was killed (SIGTERM): the server may have made the pane, so this
+        # is not a refusal, and no other place is tried after it.
+        def killed(*argv: str) -> subprocess.CompletedProcess[str]:
+            return done(returncode=-15)
+
+        with self.assertRaisesRegex(SideError, "ended by signal 15") as caught:
+            TmuxHost(killed).start("x", ["sh"], parent="%1", cwd="/w")
+        self.assertNotIsInstance(caught.exception, backends.PlaceRefused)
+
     def test_a_pane_that_cannot_be_named_is_closed_again(self):
         tmux = FakeTmux(fail={"set-option"})
         with self.assertRaisesRegex(SideError, "set-option failed"):

@@ -129,6 +129,9 @@ class TmuxHost:
         result = self.run(
             "tmux", *where, "-c", cwd, "-P", "-F", "#{pane_id}", "--", *prefix, *argv
         )
+        if result.returncode < 0:
+            # The tmux client was killed: the server may have made the pane all the same.
+            raise SideError(f"tmux was ended by signal {-result.returncode}")
         if result.returncode != 0:
             # tmux answered with an error: no pane was made.
             raise PlaceRefused(result.stderr.strip() or "tmux could not start a pane")
