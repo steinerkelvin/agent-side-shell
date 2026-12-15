@@ -677,33 +677,57 @@ class SearchLimitTests(unittest.TestCase):
                 with mock.patch.object(os, "getuid", return_value=os.getuid() + 1):
                     self.assertEqual(live_sockets(path), [])
 
-    def test_a_call_that_does_not_return_is_given_up_on(self):
-        import threading
-
-        never = threading.Event()
-        self.addCleanup(never.set)
-        with self.assertRaises(SideError):
-            kitty_backend.within(0.05, never.wait)
-        self.assertEqual(kitty_backend.within(1, lambda: 4), 4)
-        with self.assertRaises(SideError):
-            kitty_backend.within(1, lambda: (_ for _ in ()).throw(SideError("x")))
-
     def test_a_kitty_that_never_lists_its_windows_leaves_the_hosts_viewer(self):
-        import threading
+        limits = []
 
-        never = threading.Event()
-        self.addCleanup(never.set)
-
-        def hung(*argv: str):
+        def hung(*argv: str, timeout: float | None = None):
             if argv[:1] == ("kitty",):
-                never.wait()
+                limits.append(timeout)
+                raise subprocess.TimeoutExpired(argv, timeout or 0)
             return done(returncode=1, stderr="no Herdr window")
 
         environ = {"HC_TERMINAL_ID": "t2"}
         with (
             mock.patch.dict(os.environ, environ, clear=True),
-            mock.patch.object(kitty_backend, "LIST_SECONDS", 0.05),
             mock.patch.object(kitty_backend, "live_sockets", return_value=["/k/a"]),
         ):
             view = backends.select_viewer(HerdrHost(hung), hung, environ)
         self.assertIsInstance(view, HerdrViewer)
+        self.assertEqual(len(limits), 1)
+        self.assertLessEqual(limits[0], kitty_backend.LIST_SECONDS)
+
+    def test_every_call_to_kitty_has_a_time_limit(self):
+        limits = []
+
+        def timed(*argv: str, timeout: float | None = None):
+            limits.append(timeout)
+            raise subprocess.TimeoutExpired(argv, timeout or 0)
+
+        view = KittyViewer(HerdrHost(timed), timed, ENV)
+        with self.assertRaisesRegex(SideError, "did not answer"):
+            view.listing()
+        self.assertEqual(limits, [kitty_backend.REMOTE_SECONDS])
+
+    def test_the_look_for_sockets_stops_at_its_deadline(self):
+        import socket as sockets
+        import time
+
+        with tempfile.TemporaryDirectory() as folder:
+            path = str(Path(folder) / "kitty-1")
+            with sockets.socket(sockets.AF_UNIX) as server:
+                server.bind(path)
+                server.listen()
+                self.assertEqual(live_sockets(path, time.monotonic() + 5), [path])
+                self.assertEqual(live_sockets(path, time.monotonic() - 1), [])
+
+    def test_the_runtime_folder_tells_servers_apart_even_when_unset_here(self):
+        host = HerdrHost(done)
+        core = kitty_backend.server_of(host, {"HC_SESSION": "a"})
+        self.assertIn("XDG_RUNTIME_DIR", core)
+        self.assertIsNone(core["XDG_RUNTIME_DIR"])
+        with mock.patch.object(
+            kitty_backend,
+            "process_env",
+            return_value={"HC_SESSION": "a", "XDG_RUNTIME_DIR": "/run/other"},
+        ):
+            self.assertFalse(ON_CORE(7, core))

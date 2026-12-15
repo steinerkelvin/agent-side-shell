@@ -29,8 +29,9 @@ Place = Literal["right", "tab", "window"]
 PLACES: tuple[Place, ...] = ("right", "tab")
 
 
-def run(*argv: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(argv, capture_output=True, text=True)
+def run(*argv: str, timeout: float | None = None) -> subprocess.CompletedProcess[str]:
+    """Run it and keep what it wrote; past `timeout` seconds it is ended (TimeoutExpired)."""
+    return subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
 
 
 @dataclass(frozen=True)

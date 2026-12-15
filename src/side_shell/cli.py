@@ -155,19 +155,19 @@ ZDOTDIR_FILES = {".zshenv": "zshenv", ".zshrc": "zshrc", "hook.zsh": "hook.zsh"}
 SESSION_FILE = ".session"
 
 
-def run(*argv: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(argv, capture_output=True, text=True)
+def run(*argv: str, timeout: float | None = None) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
 
 
 def current_host() -> Host:
     """The Host this process works with: SIDE_HOST, else the one detected."""
     # `run` is looked up on each call, so that it can be replaced while testing.
-    return backends.select_host(lambda *argv: run(*argv))
+    return backends.select_host(lambda *argv, **limits: run(*argv, **limits))
 
 
 def current_viewer(host: Host) -> Viewer:
     """The Viewer that shows the Host's terminals: SIDE_VIEWER, else the Host's own."""
-    return backends.select_viewer(host, lambda *argv: run(*argv))
+    return backends.select_viewer(host, lambda *argv, **limits: run(*argv, **limits))
 
 
 def push_wanted() -> bool:

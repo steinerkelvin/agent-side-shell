@@ -35,7 +35,7 @@ import os
 from pathlib import Path, PurePath
 import socket
 import stat
-import threading
+import subprocess
 import time
 
 from side_shell.backends import (
@@ -55,9 +55,11 @@ SOCKET_PATTERN = "/tmp/kitty-*"
 SOCKETS_VAR = "SIDE_KITTY_SOCKETS"
 # How long a socket may take to accept a connection before it counts as dead.
 PROBE_SECONDS = 0.2
+# How long one `kitty @` call may take before it is ended.
+REMOTE_SECONDS = 5.0
 # While looking for a kitty that shows a terminal: how long one may take to list its
-# windows, and how long the whole search may take. Past either, the Host's own Viewer
-# is used, as if no kitty were there.
+# windows, and how long the whole search may take, the look for sockets included. Past
+# either, the Host's own Viewer is used, as if no kitty were there.
 LIST_SECONDS = 1.0
 SEARCH_SECONDS = 2.0
 # The user variable a window opened by `side` to show another Host's terminal carries.
@@ -117,14 +119,17 @@ def is_socket(path: str) -> bool:
     return stat.S_ISSOCK(found.st_mode) and found.st_uid == os.getuid()
 
 
-def live_sockets(pattern: str) -> list[str]:
+def live_sockets(pattern: str, deadline: float | None = None) -> list[str]:
     """The sockets matching the pattern that something accepts a connection on.
 
     A kitty that ended can leave its socket file behind: a connection that is refused
-    there costs no `kitty @` call.
+    there costs no `kitty @` call. Past `deadline` (a time.monotonic value) the rest
+    are not tried.
     """
     found = []
     for path in sorted(glob.glob(pattern)):
+        if deadline is not None and time.monotonic() >= deadline:
+            break
         if not is_socket(path):
             continue
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
@@ -187,6 +192,18 @@ def core_of(host: Host, environ: Mapping[str, str]) -> dict[str, str | None]:
     return dict(getattr(host, "attach_env", lambda environ: {})(environ))
 
 
+def server_of(host: Host, environ: Mapping[str, str]) -> dict[str, str | None]:
+    """What tells the Host's server from another one, for comparing two processes.
+
+    More than a window is started with: the runtime folder, where a server's socket is
+    looked for by default, counts even when it is not set here.
+    """
+    core = core_of(host, environ)
+    if not core:
+        return core
+    return {**core, "XDG_RUNTIME_DIR": environ.get("XDG_RUNTIME_DIR") or None}
+
+
 def core_mark(core: Mapping[str, str | None]) -> str:
     """A short name for that server, kept on a window `side` opens for one of its terminals."""
     return hashlib.sha256(json.dumps(sorted(core.items())).encode()).hexdigest()[:16]
@@ -238,27 +255,6 @@ def shows(
     return any(
         same_command(command, argv) and on_core(pid, core) for command, pid in commands
     )
-
-
-def within(seconds: float, call):
-    """What `call` returns, or SideError when it takes longer; it is then left behind."""
-    result: list = []
-
-    def work() -> None:
-        try:
-            result.append((call(), None))
-        except Exception as error:  # noqa: BLE001 - handed to the caller below
-            result.append((None, error))
-
-    thread = threading.Thread(target=work, daemon=True)
-    thread.start()
-    thread.join(seconds)
-    if not result:
-        raise SideError(f"no answer in {seconds:g}s")
-    value, error = result[0]
-    if error is not None:
-        raise error
-    return value
 
 
 def windows_of(listing: list[dict]) -> Iterator[tuple[dict, dict, dict]]:
@@ -322,9 +318,21 @@ class Remote:
     run: Runner
     socket: str
 
+    # A kitty that takes the connection and never answers does not hold `side` up.
+    seconds: float = REMOTE_SECONDS
+
     def remote(self, *args: str):
+        argv = ("kitty", "@", "--to", self.socket, *args)
         try:
-            return self.run("kitty", "@", "--to", self.socket, *args)
+            try:
+                return self.run(*argv, timeout=self.seconds)
+            except TypeError:
+                # A runner that takes no time limit.
+                return self.run(*argv)
+        except subprocess.TimeoutExpired as error:
+            raise SideError(
+                f"kitty did not answer on {self.socket} in {self.seconds:g}s"
+            ) from error
         except OSError as error:
             raise SideError(f"cannot run kitty: {error}") from error
 
@@ -599,7 +607,7 @@ class KittyViewer(Remote):
             found = self.host.lookup(address)
             return found.address if found and found.live else None
         argv = self.host.attach_argv(address)
-        core = core_of(self.host, self.environ)
+        core = server_of(self.host, self.environ)
         windows = self.windows()
         # One `side` opened comes before one opened by hand.
         for mine in (True, False):
@@ -634,7 +642,7 @@ class KittyViewer(Remote):
             "--var",
             f"{ADDRESS_VAR}={address}",
             "--var",
-            f"{CORE_VAR}={core_mark(env)}",
+            f"{CORE_VAR}={core_mark(server_of(self.host, self.environ))}",
             # `--env=NAME` with no value removes the variable from the window.
             *(
                 f"--env={name}" if value is None else f"--env={name}={value}"
@@ -670,21 +678,24 @@ def showing(
         return None
     argv = host.attach_argv(terminal)
     named = env_address(environ)
+    deadline = time.monotonic() + SEARCH_SECONDS
     sockets = (
         [named]
         if named
-        else [f"unix:{path}" for path in live_sockets(socket_pattern(environ))]
+        else [
+            f"unix:{path}" for path in live_sockets(socket_pattern(environ), deadline)
+        ]
     )
-    core = core_of(host, environ)
-    deadline = time.monotonic() + SEARCH_SECONDS
+    core = server_of(host, environ)
     found = None
     for address in sockets:
         left = deadline - time.monotonic()
         if left <= 0:
             break
         viewer = KittyViewer(host, run, {**environ, "SIDE_KITTY_SOCKET": address})
+        viewer.seconds = min(LIST_SECONDS, left)
         try:
-            listing = within(min(LIST_SECONDS, left), viewer.listing)
+            listing = viewer.listing()
         except SideError:
             # Not kitty, remote control refused, or no answer: nothing it shows can be used.
             continue
