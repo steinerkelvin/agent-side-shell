@@ -32,7 +32,25 @@ def done(
     return subprocess.CompletedProcess([], returncode, stdout, stderr)
 
 
+# The real ones, for the tests of them: the rest of this module runs with one server
+# that every window is on (see setUpModule).
+CORE_MARK = kitty_backend.core_mark
+ON_CORE = kitty_backend.on_core
+
+
+def setUpModule():
+    for name, stand_in in (
+        ("core_mark", lambda core: "core"),
+        ("on_core", lambda pid, core: True),
+    ):
+        patcher = mock.patch.object(kitty_backend, name, stand_in)
+        patcher.start()
+        unittest.addModuleCleanup(patcher.stop)
+
+
 def window(id: int, cmdline: list[str], **user_vars: str) -> dict:
+    if "side_address" in user_vars:
+        user_vars.setdefault("side_core", "core")
     return {"id": id, "cmdline": cmdline, "user_vars": user_vars, "is_active": False}
 
 
@@ -249,6 +267,8 @@ class ShowTests(unittest.TestCase):
                     "--location=vsplit",
                     "--var",
                     "side_address=t9",
+                    "--var",
+                    "side_core=core",
                     "--env=HC_SESSION",
                     "--env=HC_SOCKET",
                     "hc",
@@ -269,6 +289,8 @@ class ShowTests(unittest.TestCase):
                     "--type=tab",
                     "--var",
                     "side_address=t9",
+                    "--var",
+                    "side_core=core",
                     "--env=HC_SESSION",
                     "--env=HC_SOCKET",
                     "hc",
@@ -588,3 +610,100 @@ class ViewerChoiceTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ServerTests(unittest.TestCase):
+    """A terminal's address is only good on its own Herdr core."""
+
+    A = {"HC_SESSION": "a", "HC_SOCKET": None}
+
+    def test_the_mark_differs_by_server_and_not_by_order(self):
+        self.assertEqual(CORE_MARK(self.A), CORE_MARK(dict(reversed(self.A.items()))))
+        self.assertNotEqual(CORE_MARK(self.A), CORE_MARK({**self.A, "HC_SESSION": "b"}))
+
+    def test_a_process_is_on_the_server_its_environment_picks(self):
+        cases = (
+            ({"HC_SESSION": "a"}, True),
+            ({"HC_SESSION": "b"}, False),
+            ({"HC_SESSION": "a", "HC_SOCKET": "/other"}, False),
+            ({}, False),
+            # Not readable: unknown is not a match.
+            (None, False),
+        )
+        for env, same in cases:
+            with (
+                self.subTest(env),
+                mock.patch.object(kitty_backend, "process_env", return_value=env),
+            ):
+                self.assertIs(ON_CORE(7, self.A), same)
+
+    def test_this_process_has_an_environment_that_can_be_read(self):
+        env = kitty_backend.process_env(os.getpid())
+        self.assertIsNotNone(env)
+        self.assertIsNone(kitty_backend.process_env("no"))
+        self.assertIsNone(kitty_backend.process_env(None))
+
+    def test_another_servers_terminal_of_the_same_address_is_not_shown(self):
+        argv = ["hc", "attach", "t2"]
+        mine = {"id": 1, "pid": 5, "cmdline": argv, "user_vars": {}}
+        with (
+            mock.patch.object(kitty_backend, "core_mark", CORE_MARK),
+            mock.patch.object(kitty_backend, "on_core", ON_CORE),
+            mock.patch.object(
+                kitty_backend, "process_env", return_value={"HC_SESSION": "b"}
+            ),
+        ):
+            self.assertFalse(kitty_backend.shows(mine, "t2", argv, self.A))
+            marked = {
+                **mine,
+                "cmdline": ["zsh"],
+                "user_vars": {"side_address": "t2", "side_core": CORE_MARK(self.A)},
+            }
+            self.assertTrue(kitty_backend.shows(marked, "t2", argv, self.A))
+            other = {**self.A, "HC_SESSION": "b"}
+            self.assertFalse(kitty_backend.shows(marked, "t2", argv, other))
+
+
+class SearchLimitTests(unittest.TestCase):
+    def test_a_socket_of_another_user_is_not_one_to_ask(self):
+        import socket as sockets
+
+        with tempfile.TemporaryDirectory() as folder:
+            path = str(Path(folder) / "kitty-1")
+            with sockets.socket(sockets.AF_UNIX) as server:
+                server.bind(path)
+                server.listen()
+                self.assertEqual(live_sockets(path), [path])
+                with mock.patch.object(os, "getuid", return_value=os.getuid() + 1):
+                    self.assertEqual(live_sockets(path), [])
+
+    def test_a_call_that_does_not_return_is_given_up_on(self):
+        import threading
+
+        never = threading.Event()
+        self.addCleanup(never.set)
+        with self.assertRaises(SideError):
+            kitty_backend.within(0.05, never.wait)
+        self.assertEqual(kitty_backend.within(1, lambda: 4), 4)
+        with self.assertRaises(SideError):
+            kitty_backend.within(1, lambda: (_ for _ in ()).throw(SideError("x")))
+
+    def test_a_kitty_that_never_lists_its_windows_leaves_the_hosts_viewer(self):
+        import threading
+
+        never = threading.Event()
+        self.addCleanup(never.set)
+
+        def hung(*argv: str):
+            if argv[:1] == ("kitty",):
+                never.wait()
+            return done(returncode=1, stderr="no Herdr window")
+
+        environ = {"HC_TERMINAL_ID": "t2"}
+        with (
+            mock.patch.dict(os.environ, environ, clear=True),
+            mock.patch.object(kitty_backend, "LIST_SECONDS", 0.05),
+            mock.patch.object(kitty_backend, "live_sockets", return_value=["/k/a"]),
+        ):
+            view = backends.select_viewer(HerdrHost(hung), hung, environ)
+        self.assertIsInstance(view, HerdrViewer)

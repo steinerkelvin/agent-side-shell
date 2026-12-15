@@ -32,9 +32,11 @@ import glob
 import hashlib
 import json
 import os
-from pathlib import PurePath
+from pathlib import Path, PurePath
 import socket
 import stat
+import threading
+import time
 
 from side_shell.backends import (
     Capabilities,
@@ -53,8 +55,15 @@ SOCKET_PATTERN = "/tmp/kitty-*"
 SOCKETS_VAR = "SIDE_KITTY_SOCKETS"
 # How long a socket may take to accept a connection before it counts as dead.
 PROBE_SECONDS = 0.2
+# While looking for a kitty that shows a terminal: how long one may take to list its
+# windows, and how long the whole search may take. Past either, the Host's own Viewer
+# is used, as if no kitty were there.
+LIST_SECONDS = 1.0
+SEARCH_SECONDS = 2.0
 # The user variable a window opened by `side` to show another Host's terminal carries.
 ADDRESS_VAR = "side_address"
+# With it, the server that terminal is on (see core_mark).
+CORE_VAR = "side_core"
 # The user variable that names a window `side` started as a terminal of its own.
 NAME_VAR = "side_name"
 # What kitty's own message says when nothing listens on the socket.
@@ -100,10 +109,12 @@ def socket_pattern(environ: Mapping[str, str]) -> str:
 
 
 def is_socket(path: str) -> bool:
+    """A socket of this user's: the folder searched (/tmp) is one anybody can write in."""
     try:
-        return stat.S_ISSOCK(os.stat(path).st_mode)
+        found = os.stat(path)
     except OSError:
         return False
+    return stat.S_ISSOCK(found.st_mode) and found.st_uid == os.getuid()
 
 
 def live_sockets(pattern: str) -> list[str]:
@@ -171,13 +182,83 @@ def same_command(cmdline: list[str], argv: list[str]) -> bool:
     )
 
 
-def runs(window: dict, argv: list[str]) -> bool:
-    """Whether the window was started with `argv`, or has it in front (typed in a shell)."""
-    commands = [window.get("cmdline") or []] + [
-        process.get("cmdline") or []
+def core_of(host: Host, environ: Mapping[str, str]) -> dict[str, str | None]:
+    """What picks the Host's server from here: the variables its attach command needs."""
+    return dict(getattr(host, "attach_env", lambda environ: {})(environ))
+
+
+def core_mark(core: Mapping[str, str | None]) -> str:
+    """A short name for that server, kept on a window `side` opens for one of its terminals."""
+    return hashlib.sha256(json.dumps(sorted(core.items())).encode()).hexdigest()[:16]
+
+
+def process_env(pid: object) -> dict[str, str] | None:
+    """The environment a process started with; None where it cannot be read."""
+    try:
+        raw = Path(f"/proc/{int(pid)}/environ").read_bytes()  # type: ignore[call-overload]
+    except (OSError, TypeError, ValueError):
+        return None
+    pairs = (item.partition(b"=") for item in raw.split(b"\0") if item)
+    return {
+        name.decode(errors="replace"): value.decode(errors="replace")
+        for name, _, value in pairs
+    }
+
+
+def on_core(pid: object, core: Mapping[str, str | None]) -> bool:
+    """Whether the process would reach the same server; False when that cannot be known.
+
+    A terminal's address (`t2`) is only good on its own server: a window attached to
+    another server's `t2` shows another terminal.
+    """
+    if not core:
+        return True
+    env = process_env(pid)
+    return env is not None and all(
+        (env.get(name) or None) == value for name, value in core.items()
+    )
+
+
+def shows(
+    window: dict, address: str, argv: list[str], core: Mapping[str, str | None]
+) -> bool:
+    """Whether the window shows that terminal of that server.
+
+    One `side` opened carries the terminal and the server as user variables. One opened
+    by hand runs the attach command, started with it or typed in a shell, and its
+    process says which server it reaches.
+    """
+    marks = window.get("user_vars") or {}
+    if marks.get(ADDRESS_VAR) == address and marks.get(CORE_VAR) == core_mark(core):
+        return True
+    commands = [(window.get("cmdline") or [], window.get("pid"))] + [
+        (process.get("cmdline") or [], process.get("pid"))
         for process in window.get("foreground_processes") or []
     ]
-    return any(same_command(command, argv) for command in commands)
+    return any(
+        same_command(command, argv) and on_core(pid, core) for command, pid in commands
+    )
+
+
+def within(seconds: float, call):
+    """What `call` returns, or SideError when it takes longer; it is then left behind."""
+    result: list = []
+
+    def work() -> None:
+        try:
+            result.append((call(), None))
+        except Exception as error:  # noqa: BLE001 - handed to the caller below
+            result.append((None, error))
+
+    thread = threading.Thread(target=work, daemon=True)
+    thread.start()
+    thread.join(seconds)
+    if not result:
+        raise SideError(f"no answer in {seconds:g}s")
+    value, error = result[0]
+    if error is not None:
+        raise error
+    return value
 
 
 def windows_of(listing: list[dict]) -> Iterator[tuple[dict, dict, dict]]:
@@ -518,14 +599,14 @@ class KittyViewer(Remote):
             found = self.host.lookup(address)
             return found.address if found and found.live else None
         argv = self.host.attach_argv(address)
+        core = core_of(self.host, self.environ)
         windows = self.windows()
-        for window in windows:
-            if window.get("user_vars", {}).get(ADDRESS_VAR) == address:
-                return str(window["id"])
-        # One opened by hand, running the attach command.
-        for window in windows:
-            if runs(window, argv):
-                return str(window["id"])
+        # One `side` opened comes before one opened by hand.
+        for mine in (True, False):
+            for window in windows:
+                marked = (window.get("user_vars") or {}).get(ADDRESS_VAR) == address
+                if marked == mine and shows(window, address, argv, core):
+                    return str(window["id"])
         return None
 
     def focus(self, address: str) -> None:
@@ -546,12 +627,14 @@ class KittyViewer(Remote):
         }.get(place, "--location=vsplit")
         # The window starts with kitty's environment, not this process's: what picks
         # the Host's server here goes with it, or it would attach to another one.
-        env = getattr(self.host, "attach_env", lambda environ: {})(self.environ)
+        env = core_of(self.host, self.environ)
         result = self.remote(
             "launch",
             where,
             "--var",
             f"{ADDRESS_VAR}={address}",
+            "--var",
+            f"{CORE_VAR}={core_mark(env)}",
             # `--env=NAME` with no value removes the variable from the window.
             *(
                 f"--env={name}" if value is None else f"--env={name}={value}"
@@ -592,18 +675,21 @@ def showing(
         if named
         else [f"unix:{path}" for path in live_sockets(socket_pattern(environ))]
     )
+    core = core_of(host, environ)
+    deadline = time.monotonic() + SEARCH_SECONDS
     found = None
     for address in sockets:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            break
         viewer = KittyViewer(host, run, {**environ, "SIDE_KITTY_SOCKET": address})
         try:
-            listing = viewer.listing()
+            listing = within(min(LIST_SECONDS, left), viewer.listing)
         except SideError:
-            # Not kitty, or remote control refused: nothing it shows can be used.
+            # Not kitty, remote control refused, or no answer: nothing it shows can be used.
             continue
         for os_window, tab, window in windows_of(listing or []):
-            if (window.get("user_vars") or {}).get(ADDRESS_VAR) == terminal or runs(
-                window, argv
-            ):
+            if shows(window, terminal, argv, core):
                 if focused(os_window, tab, window):
                     return viewer, True
                 found = found or (viewer, False)

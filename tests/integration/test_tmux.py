@@ -131,6 +131,16 @@ class TmuxSideShellTests(unittest.TestCase):
     def settle(self) -> None:
         """Once this returns, the hook has finished every command typed before it."""
         self.type("echo settled-$((3 + 4))", "settled-7")
+        # Its output shows before the hook has logged it as finished.
+        spool = cli.spool_dir(self.agent)
+        self.assertTrue(
+            wait_for(
+                lambda: (
+                    not cli.read_running(spool)
+                    and any("settled" in e.get("cmd", "") for e in cli.read_log(spool))
+                )
+            )
+        )
 
     def windows(self) -> list[tuple[str, str]]:
         rows = self.tmux.run("list-windows", "-F", "#{window_active} #{window_id}")

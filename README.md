@@ -186,7 +186,9 @@ side shell in a kitty window that runs `hc attach <terminal>`. The settings abov
 With no `SIDE_VIEWER`, `side` opens the shell where you see the agent's terminal. It asks the
 Herdr app whether it has a pane for it, and each kitty that answers on a `/tmp/kitty-*` socket (or
 only the one `SIDE_KITTY_SOCKET` or `KITTY_LISTEN_ON` names) whether a window runs
-`hc attach <terminal>`. `SIDE_KITTY_SOCKETS` sets another pattern than `/tmp/kitty-*`. If only one
+`hc attach <terminal>` for the same Herdr core. Only sockets that are yours are asked, and a kitty
+that does not list its windows within a second is passed over. `SIDE_KITTY_SOCKETS` sets another
+pattern than `/tmp/kitty-*`. If only one
 shows it, that one is used. If both do, kitty is used only when its window, tab and OS window all
 have the focus; otherwise the app is. If neither does, the app is used, or kitty when the app has
 no window and `KITTY_LISTEN_ON` or `SIDE_KITTY_SOCKET` is set. `SIDE_VIEWER=kitty` forces kitty.
@@ -302,9 +304,9 @@ there.
 - Which viewer shows the agent's Herdr terminal: a kitty window running a bare `hc attach`, which
   asks which terminal to show, names none, so `side` cannot tell what it shows and does not
   guess. `side` cannot see which window has the focus in the Herdr app, so when both show the
-  terminal and kitty's window does not have the focus, the app is used. A socket that refuses
-  the connection is skipped at once, but a kitty that takes the connection and never answers
-  holds up `side`.
+  terminal and kitty's window does not have the focus, the app is used. A window you opened by
+  hand with `hc attach <terminal>` is matched to its core through `/proc`, so off Linux only a
+  window that `side` opened is found.
 - The plugin has not been installed from the marketplace or loaded in a live Claude Code session.
   That the digest hook fires on a prompt, and the held-tells band under Herdr, are untested.
 - The Nix package has not been built from this repository yet: `nix build`, `nix flake check` and
