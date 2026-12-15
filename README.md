@@ -184,7 +184,8 @@ focused kitty window, so run `side` in the window you are watching.
     could be hiding it, so that is unknown. Herdr reports the whole command line. tmux reports
     only the program's name, so there only a bare shell is taken as not Claude, and any other
     name (`node`, a version number) as unknown. When the Host cannot tell, or takes more than
-    two seconds, text is typed as before.
+    two seconds, text is typed as before. An agent started inside a side shell is one such
+    case: the Host sees only that shell's recorder, so nothing can be told and text is typed.
   - On Herdr, `hc send` holds a message while the agent's input box has a draft. The check is
     made once, before the send starts. If you quit Claude during that hold, the held text can
     still be typed at the shell afterwards; `side` cannot recall it.

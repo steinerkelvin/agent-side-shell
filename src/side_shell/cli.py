@@ -218,10 +218,15 @@ def agent_in_front(argv: tuple[str, ...]) -> bool | None:
     # version inside a folder named for the agent.
     if AGENT_PROGRAM in argv[0].lower():
         return True
+    # A side shell's recorder is all the Host sees of a terminal that is itself a side
+    # shell: the agent may be running inside it, or its shell may be at the prompt.
+    if is_recorder(argv):
+        return None
     name = program_name(argv)
     if name in SHELLS and not shell_runs_something(argv[1:]):
         return False
-    if name in WRAPPERS:
+    # An interpreter is often installed under its version, as in python3.13.
+    if name in WRAPPERS or name.rstrip("0123456789.") in WRAPPERS:
         # What it runs is the agent when its arguments name it; otherwise it may hide it.
         return True if any(AGENT_PROGRAM in arg.lower() for arg in argv[1:]) else None
     # Any other program is itself, whatever its arguments are called (`vim CLAUDE.md`).

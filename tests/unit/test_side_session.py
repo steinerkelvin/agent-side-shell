@@ -91,6 +91,23 @@ class AgentInFrontTests(unittest.TestCase):
             with self.subTest(argv):
                 self.assertIsNone(cli.agent_in_front(argv))
 
+    def test_a_side_shell_recorder_in_front_says_nothing_about_the_agent(self):
+        # A terminal that is itself a side shell: the Host sees only the recorder.
+        argv = (
+            "/x/bin/python3.13",
+            "-I",
+            "/x/side_shell/recorder.py",
+            "/bin/zsh",
+            "-i",
+        )
+        self.assertIsNone(cli.agent_in_front(argv))
+
+    def test_an_interpreter_named_for_its_version_is_still_a_wrapper(self):
+        self.assertIsNone(cli.agent_in_front(("python3.13", "/x/bin/launcher")))
+        self.assertIs(
+            cli.agent_in_front(("python3.13", "/x/bin/claude-launcher")), True
+        )
+
     def test_one_word_is_only_trusted_when_it_is_a_shell(self):
         # tmux says just the process name, which may be a version number or an alias.
         for word in ("2.1.347", "node", "launcher", "vim"):
