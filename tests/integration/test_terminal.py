@@ -214,7 +214,8 @@ class TerminalWindowTests(unittest.TestCase):
         self.assertEqual(
             again,
             f"side shell 1 is already running ({address}). side did not open a window"
-            f" for it this time. To see it: hc attach {address}\n",
+            " for it this time.\n"
+            f"To see it: side 1 --window, or hc attach {address}\n",
         )
         time.sleep(SETTLE_SECONDS)
         self.assertEqual(len(list(sockets.glob("k-*"))), 1)

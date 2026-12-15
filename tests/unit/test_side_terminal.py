@@ -950,8 +950,20 @@ class OpenTests(unittest.TestCase):
                 self.assertEqual(
                     out,
                     "side shell 1 is already running (t9). side did not open a window"
-                    " for it this time. To see it: hc attach t9\n",
+                    " for it this time.\n"
+                    "To see it: side 1 --window, or hc attach t9\n",
                 )
+
+    def test_the_window_flag_is_named_only_where_it_would_open_one(self):
+        # No terminal set: `side 1 --window` would be refused, so it is not offered.
+        del self.environ["SIDE_TERMINAL"]
+        _, _, code, out, _ = self.side(live=frozenset({"side-t2"}))
+        self.assertEqual(code, 0)
+        self.assertEqual(
+            out,
+            "side shell 1 is already running (t9). side did not open a window"
+            " for it this time. To see it: hc attach t9\n",
+        )
 
     def test_window_demanded_for_a_shell_already_open_opens_one(self):
         core, started, code, out, _ = self.side("--window", live=frozenset({"side-t2"}))

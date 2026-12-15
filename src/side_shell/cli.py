@@ -756,6 +756,7 @@ def attach(
     viewer: Viewer | None = None,
     started: bool = False,
     what: str = "side shell 1",
+    slot: int | None = None,
 ) -> None:
     """Show the terminal, whether it is new or a live one that never got a view, and
     print where it is.
@@ -763,7 +764,8 @@ def attach(
     The new view goes where `choice` says (see choose_place); with none, the places
     are tried as for a plain `side`. `started`: this run has just started the
     terminal, which a Viewer that cannot find its views again needs to know. `what`
-    names the terminal in the line printed: "side shell 3", "fork 1".
+    names the terminal in the line printed: "side shell 3", "fork 1". `slot`: the
+    side shell's number, for the command that opens a window for it; None for a fork.
     """
     viewer = viewer or current_viewer(current_host())
     choice = choice or choose_place(viewer)
@@ -779,11 +781,15 @@ def attach(
                 f"{named} started with no window. Attach it with:\n{attach_hint}", notes
             )
         else:
-            say(
+            line = (
                 f"{what} is already running ({address}). side did not open a window"
-                f" for it this time. To see it: {attach_hint}",
-                (),
+                " for it this time."
             )
+            if slot is not None and can_reopen(viewer):
+                # A window can be had by asking for it: that is said first.
+                say(f"{line}\nTo see it: side {slot} --window, or {attach_hint}", ())
+            else:
+                say(f"{line} To see it: {attach_hint}", ())
 
     if not getattr(viewer, "finds_views", True):
         # Opened for a terminal this run started, or when a flag demands the window:
@@ -827,6 +833,18 @@ def attach(
     raise SideError(f"{address} is running but got no pane; run side again to retry")
 
 
+def can_reopen(viewer: Viewer) -> bool:
+    """Whether `side N --window` would open a window for a shell that is running:
+    only a Viewer that does not find its views again opens one for it, and only with
+    a terminal to open and a display to open it on."""
+    return (
+        not getattr(viewer, "finds_views", True)
+        and "window" in viewer.places
+        and not backends.no_window(viewer)
+        and place_problem(viewer, "window") is None
+    )
+
+
 def start_placed(
     host: Host, where: Choice, start: Callable[[Place], str]
 ) -> tuple[str, Choice]:
@@ -865,11 +883,12 @@ def attach_or_undo(
     viewer: Viewer,
     started: bool,
     what: str,
+    slot: int | None = None,
 ) -> None:
     """attach(); when the place a flag demanded cannot be had after all, a terminal
     this run started is ended again, so that the demand leaves nothing behind."""
     try:
-        attach(address, where, viewer, started=started, what=what)
+        attach(address, where, viewer, started=started, what=what, slot=slot)
     except SideError:
         if started and where.demanded:
             host.stop(address)
@@ -923,7 +942,7 @@ def open_shell(
             where,
             lambda place: start_shell(terminal, slot, place, push, viewer),
         )
-    attach_or_undo(host, address, where, viewer, started, f"side shell {slot}")
+    attach_or_undo(host, address, where, viewer, started, f"side shell {slot}", slot)
 
 
 def read_hook() -> dict:

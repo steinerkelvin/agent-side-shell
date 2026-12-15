@@ -209,8 +209,12 @@ fork 2 (t5) opened to the right in the Herdr app.
 no view this time, as with a plain terminal window, which `side` cannot find again, the line is:
 
 ```
-side shell 1 is already running (t17g). side did not open a window for it this time. To see it: hc attach t17g
+side shell 1 is already running (t17g). side did not open a window for it this time.
+To see it: side 1 --window, or hc attach t17g
 ```
+
+`side 1 --window` is named only where it would open a window: with a terminal set and a display.
+Otherwise the line ends with `To see it: hc attach t17g`.
 
 The attach command in it is the one for the setup in use.
 
