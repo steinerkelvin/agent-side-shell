@@ -22,13 +22,14 @@ from side_shell.backends import Host, Place, SideError, Terminal, Viewer
 from side_shell.history import Located, PartialHistory, locate, split_history
 from side_shell.render import render
 
-HELP = """Usage: side [new | N | fork | ls | screen | output | send | tell | note | digest | wait | mods]
+HELP = """Usage: side [new | N | fork | ls | screen | output | send | tell | note | digest | wait | config | mods]
 
-Without arguments, open a watched zsh in a pane to the right of this Herdr app (or
-tmux, or kitty) terminal, or focus the first one already open. Failed commands reach
-the agent in this terminal as messages from the side shell. Closing a side shell tells
-the agent only when commands it has not heard of are pending; otherwise it closes
-quietly. A command starting with a space is not reported.
+Without arguments, open a watched zsh beside this Herdr app (or tmux, or kitty)
+terminal, to the right where it can (see Places), or focus the first one already
+open. Failed commands reach the agent in this terminal as messages from the side
+shell. Closing a side shell tells the agent only when commands it has not heard of
+are pending; otherwise it closes quietly. A command starting with a space is not
+reported.
 
 Under Herdr, a message waits while the agent's input box holds an unfinished draft. tmux
 and kitty cannot see a draft, and a message typed into it would be appended and sent
@@ -47,39 +48,64 @@ side N        Open side shell N, or focus it if it is already open. The first is
               Typed in a side shell, these act for the agent's terminal.
 side fork [--notify] [PROMPT] [-- CLAUDE-ARGS]
               Open a new Claude session that starts as a copy of the agent's
-              conversation, in a pane to the right. The agent's own session goes on
-              untouched. PROMPT is the fork's first message; what follows -- goes to
-              claude as written. The session copied is the one that last got a prompt
-              in the agent's terminal, started in the same folder and profile. Taken
-              while the agent works, it holds the conversation up to its last saved
-              step. The fork is a terminal of its own, with its own side shells.
+              conversation, placed as a side shell is (see Places). The agent's own
+              session goes on untouched. PROMPT is the fork's first message; what
+              follows -- goes to claude as written. The session copied is the one
+              that last got a prompt in the agent's terminal, started in the same
+              folder and profile. Taken while the agent works, it holds the
+              conversation up to its last saved step. The fork is a terminal of its
+              own, with its own side shells.
               With --notify, Herdr tells the agent when the fork cannot go on by
               itself: blocked, failed or exited. Without it the agent hears nothing.
               tmux and kitty have no such notice: --notify there prints a line
-              saying so. `cfork` is short for `side fork --tab`, and
-              `cfork --window` for `side fork --window`.
---tab         With side, side new, side N or side fork: open it as a new tab (a new
-              window in tmux), not a pane to the right. A shell that already has a
-              pane is only focused.
---window      As --tab, but in a new OS window: a kitty one, or under a Herdr core
-              with no Herdr app window, a plain terminal window, where every place
-              is a new OS window. Elsewhere it is refused before anything starts. Not
-              together with --tab or --no-window.
---no-window   With the plain terminal window: open none for this call, only print
-              the command that attaches the shell (as `open_window = false` in the
-              config file does always). Where the shell goes in a pane or tab of a
-              window already open (Herdr app, tmux, kitty) it is refused before
-              anything starts.
+              saying so. `cfork` is short for `side fork --tab`; a place flag
+              replaces the --tab: `cfork --window` is `side fork --window`.
 
-A Herdr core with no Herdr app window, no kitty to show it in, and a display: a new
-side shell (or fork) opens in a new window of a plain terminal, which runs `hc attach`.
-The terminal is SIDE_TERMINAL, else `terminal` in the config file, else TERMINAL, else
-the first of kitty, ghostty, i3-sensible-terminal on PATH. `-e` and the attach command
-are added to it, unless it contains {}, which the attach command replaces. Such a
-window cannot be found again: for a shell already open only the attach command is
-printed, even with --window. The config file is ${XDG_CONFIG_HOME:-~/.config}/side/config.toml, with
-`terminal = "..."` and `open_window = true|false`; variables win over it.
---push        With side, side new or side N: type the shell's notes into the agent's
+Places. With side, side new, side N or side fork, one of these says where it opens:
+--right       A pane to the right.
+--down        A pane below.
+--tab         A new tab (a new window in tmux).
+--window      A new OS window.
+              The Herdr app can do right, down and tab; tmux right, down and tab;
+              kitty all four, right and down only in its splits layout (side never
+              changes the layout; it prints the `kitty @ goto-layout splits` command
+              that does); a plain terminal window (below) only window. A flag is a
+              demand: when it cannot be met, side says why on one line and exits
+              non-zero, with no shell started. One place per call; --bottom is not one.
+              With no flag, side tries the places in `preferred_place` from the config
+              file, then the rest of right, down, tab, window, and says so when it
+              passes over one it was asked for or one that cannot be done just now
+              (kitty's layout). When none can be done, the shell starts with no
+              window and side prints the command that attaches it. A shell already
+              open in a pane is only focused.
+--no-window   Open no new OS window this call: window is taken out of the order (as
+              `open_window = false` in the config file does always). Not together
+              with --window.
+
+The plain terminal window: a Herdr core with no Herdr app window that shows the
+agent's terminal, no kitty to show it in, and a display. A new side shell (or fork)
+opens in a new window of a plain terminal, which runs `hc attach`. The terminal is
+SIDE_TERMINAL, else `terminal` in the config file, else TERMINAL; side does not guess
+one, and with none set it opens no window and prints the attach command. `-e` and the
+attach command are added to it, unless it contains {}, which the attach command
+replaces. The value `detect` (SIDE_TERMINAL or the config file) takes the terminal the
+agent is seen in: the one running `hc attach` for the agent's terminal on the same
+core. Such a window cannot be found again: for a shell already open only the attach
+command is printed.
+
+side config   Print where the config file is
+              (${XDG_CONFIG_HOME:-~/.config}/side/config.toml) and each setting
+              with its value and where it comes from: the environment, the file, or
+              the default. The settings: `terminal` (a command line, or detect),
+              `open_window` (true or false) and `preferred_place` (a place or a list
+              of them). Variables win over the file.
+side config set KEY VALUE
+side config unset KEY
+              Change the file. A value is checked as side checks the file; a list is
+              comma separated (`side config set preferred_place tab,right`). Only
+              that setting's lines change: comments and the rest of the file stay.
+
+--push       With side, side new or side N: type the shell's notes into the agent's
               terminal as they happen, also where that cannot tell a draft from an
               empty box (tmux, kitty): a failure, the shell closing, `tell`. Kept for
               as long as this shell lives. It changes nothing under Herdr, which
