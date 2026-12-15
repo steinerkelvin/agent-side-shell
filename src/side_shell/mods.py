@@ -1,8 +1,8 @@
 """`side mods install`: put the bundled Herdr app mods where the Herdr app finds them.
 
-Two mods ship with `side`: `side` (a key or palette entry that opens a side shell
-beside the focused terminal) and `side-shells` (a dialog listing an agent's side
-shells). Each is a folder of `main.js` and `mod.json`; the Herdr app loads a mod from
+Three mods ship with `side`: `side` (a key or palette entry that opens a side shell
+beside the focused terminal), `side-shells` (a dialog listing an agent's side shells)
+and `side-fork` (a key or palette entry that runs `side fork` for the focused terminal). Each is a folder of `main.js` and `mod.json`; the Herdr app loads a mod from
 `$XDG_CONFIG_HOME/herdr-app/mods/<name>/` and reloads it when it changes.
 
 Key bindings live in the user's own `keys.json`, which this leaves alone: it prints the
@@ -16,9 +16,9 @@ import shutil
 import sys
 
 # Bundled mod -> the files of it that are copied.
-MODS = {"side": ("main.js", "mod.json"), "side-shells": ("main.js", "mod.json")}
+MODS = {name: ("main.js", "mod.json") for name in ("side", "side-shells", "side-fork")}
 # Optional bindings, for the "global" section of keys.json.
-KEYS = {"side": "ctrl-shift-s", "side-shells": "ctrl-alt-s"}
+KEYS = {"side": "ctrl-shift-s", "side-shells": "ctrl-alt-s", "side-fork": "ctrl-alt-f"}
 
 
 def config_home() -> Path:
@@ -52,7 +52,7 @@ def main(args: list[str]) -> int:
         asked = args in ([], ["-h"], ["--help"])
         print(
             "Usage: side mods install\n\n"
-            "Copy the Herdr app mods `side` and `side-shells` into\n"
+            "Copy the Herdr app mods `side`, `side-shells` and `side-fork` into\n"
             "${XDG_CONFIG_HOME:-~/.config}/herdr-app/mods/, then print the optional\n"
             "key bindings to add to keys.json by hand.",
             file=sys.stdout if asked else sys.stderr,

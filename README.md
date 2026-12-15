@@ -29,20 +29,22 @@ at each prompt, and `side fork` needs it to find the session to copy:
 /plugin install side-shell
 ```
 
-Users of the Herdr app can also copy the two Herdr mods that ship with `side` into place:
+Users of the Herdr app can also copy the three Herdr mods that ship with `side` into place:
 
 ```sh
 side mods install
 ```
 
-That writes `side` (open a side shell from a key or the command palette) and `side-shells` (a
-dialog listing an agent's side shells) into `${XDG_CONFIG_HOME:-~/.config}/herdr-app/mods/`. It
-then prints two optional lines for the `"global"` section of your `keys.json`, which it does not
+That writes `side` (open a side shell from a key or the command palette), `side-shells` (a
+dialog listing an agent's side shells) and `side-fork` (run `side fork` for the focused
+terminal) into `${XDG_CONFIG_HOME:-~/.config}/herdr-app/mods/`. It then prints three optional
+lines for the `"global"` section of your `keys.json`, which it does not
 edit:
 
 ```
 "ctrl-shift-s": "mod.open:side"
 "ctrl-alt-s": "mod.open:side-shells"
+"ctrl-alt-f": "mod.open:side-fork"
 ```
 
 Herdr, tmux and kitty are not installed by this package. Bring your own.

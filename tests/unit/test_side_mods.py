@@ -38,9 +38,10 @@ class ModsInstallTests(unittest.TestCase):
         self.assertEqual(code, 0)
         root = self.config / "herdr-app" / "mods"
         self.assertEqual(
-            sorted(p.name for p in root.iterdir()), ["side", "side-shells"]
+            sorted(p.name for p in root.iterdir()),
+            ["side", "side-fork", "side-shells"],
         )
-        for name in ("side", "side-shells"):
+        for name in ("side", "side-fork", "side-shells"):
             self.assertEqual(
                 sorted(p.name for p in (root / name).iterdir()), ["main.js", "mod.json"]
             )
@@ -54,6 +55,7 @@ class ModsInstallTests(unittest.TestCase):
         _, out, _ = side("mods", "install")
         self.assertIn('"ctrl-shift-s": "mod.open:side"', out)
         self.assertIn('"ctrl-alt-s": "mod.open:side-shells"', out)
+        self.assertIn('"ctrl-alt-f": "mod.open:side-fork"', out)
         self.assertIn(str(keys), out)
         self.assertEqual(keys.read_text(), '{"global": {}}\n')
 

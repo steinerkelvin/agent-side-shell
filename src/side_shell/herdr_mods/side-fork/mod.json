@@ -1,0 +1,8 @@
+{
+  "place": "none",
+  "title": "Fork the agent",
+  "overlay": { "width": 2, "height": 2 },
+  "palette": [
+    { "title": "Fork the agent's session", "command": "mod.open", "args": { "name": "side-fork" }, "words": "side fork copy session claude agent" }
+  ]
+}
