@@ -650,7 +650,9 @@ tried was not tried.
     with `hc send --if`, which types only while the terminal still has an agent's status. The
     side shell then says the message was not delivered, and a failed command stays in the
     digest for the next prompt. This relies on Herdr reporting a status for the agent,
-    as it does for Claude Code. A program it reports none for is sent to without that guard.
+    as it does for Claude Code. When `side` has just seen Claude in front and Herdr then
+    reports no status, Claude quit in between and nothing is typed. A program `side` could not
+    recognize, and that Herdr reports no status for, is sent to without that guard.
   - `side digest` compares the session id the prompt hook reports with the one recorded for the
     terminal. When they differ, the digest starts with one line saying a new session began in this
     terminal and that what follows was recorded before its first prompt, with the first eight

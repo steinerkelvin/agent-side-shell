@@ -158,10 +158,12 @@ class Host(Protocol):
         """Type the text into the terminal and press Enter."""
         ...
 
-    def tell_argv(self, target: str, text: str) -> list[str]:
+    def tell_argv(self, target: str, text: str, *, agent: bool = False) -> list[str]:
         """The command that types a message into the agent's terminal.
 
         Returned, not run: `side tell` runs it detached, as it may wait on a draft.
+        `agent` says the agent was just seen in front there, for a Host that can then
+        refuse to type once it is gone.
         """
         ...
 

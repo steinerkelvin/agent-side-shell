@@ -259,6 +259,26 @@ class HerdrDeliveryTests(unittest.TestCase):
         self.note(fake, "exit=2 dur=0.4s cwd=/x cmd=make")
         self.assertEqual(len(fake.sent()), 1)
 
+    def test_a_failure_on_its_way_is_kept_claimed_for_the_digest(self):
+        # Delivery gives a claimed record its name back when the note is not typed,
+        # as when the agent quit while hc held it: the digest then has the failure.
+        fake = FakeHerdrCore(["claude"])
+        self.note(fake, "exit=2 dur=0.4s cwd=/x cmd=make")
+        (kept,) = self.spool.glob("*.json.claimed")
+        record = json.loads(kept.read_text())
+        self.assertEqual((record["cmd"], record["failed"]), ("make", True))
+        cli.unclaim(kept)
+        with contextlib.redirect_stdout(io.StringIO()) as shown:
+            cli.digest()
+        self.assertIn("cmd=make", shown.getvalue())
+
+    def test_the_send_is_told_whether_the_agent_was_seen(self):
+        for front, mode in ((["claude"], ("agent",)), (None, ())):
+            fake = FakeHerdrCore(front)
+            self.note(fake, "exit=2 dur=0.4s cwd=/x cmd=make")
+            (call,) = [c for c in fake.calls if c[3:4] == ("hc-send",)]
+            self.assertEqual(call[6:], mode)
+
     def test_a_closing_note_leaves_its_commands_for_the_digest(self):
         record = {"exit": 0, "dur": 1.0, "cwd": "/x", "cmd": "ls"}
         (self.spool / "5.0.json").write_text(json.dumps(record))

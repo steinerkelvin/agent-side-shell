@@ -35,7 +35,7 @@ class GuardedSendTests(unittest.TestCase):
         fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
         self.log = self.folder / "log"
 
-    def send(self, get: str, ok: str = "", **more: str):
+    def send(self, get: str, ok: str = "", agent: bool = False, **more: str):
         env = {
             "PATH": f"{self.folder}{os.pathsep}{os.environ['PATH']}",
             "FAKE_LOG": str(self.log),
@@ -44,7 +44,7 @@ class GuardedSendTests(unittest.TestCase):
             **more,
         }
         done = subprocess.run(
-            HerdrHost(None).tell_argv("t2", "two\nlines"),
+            HerdrHost(None).tell_argv("t2", "two\nlines", agent=agent),
             env=env,
             capture_output=True,
             text=True,
@@ -76,6 +76,20 @@ class GuardedSendTests(unittest.TestCase):
         done, calls = self.send('{"status":null}')
         self.assertEqual(done.returncode, 0)
         self.assertEqual(calls, ["get t2 --json", "send t2 two"])
+
+    def test_an_agent_seen_in_front_and_gone_since_gets_nothing_typed(self):
+        # No status, or a terminal hc no longer answers for: it quit after it was seen.
+        for get in ('{"status":null}', ""):
+            self.log.unlink(missing_ok=True)
+            done, calls = self.send(get, agent=True)
+            self.assertEqual(done.returncode, 10)
+            self.assertEqual(calls, ["get t2 --json"])
+            self.assertIn("not typed", done.stderr)
+
+    def test_an_agent_seen_in_front_gets_the_guarded_send(self):
+        done, calls = self.send('{"status":{"state":"idle"}}', ok="idle", agent=True)
+        self.assertEqual(done.returncode, 0)
+        self.assertEqual(calls, ["get t2 --json", "send --if idle t2 two"])
 
     def test_an_hc_without_the_guard_gets_the_plain_send(self):
         done, calls = self.send(

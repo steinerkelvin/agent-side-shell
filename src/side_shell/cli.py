@@ -355,19 +355,33 @@ def not_typed_because(host: Host, terminal: str) -> str | None:
     the shell or whatever else is in front. Only a program known not to be the agent
     stops delivery; a Host that cannot tell leaves it as it was.
     """
+    return agent_seen(host, terminal)[1]
+
+
+def agent_seen(host: Host, terminal: str) -> tuple[bool, str | None]:
+    """Whether the agent is known to be in front, and why not to type when it is not.
+
+    The reason is as `not_typed_because` gives it. Known to be in front is more than
+    no reason: a Host that cannot tell gives neither.
+    """
     argv = foreground_within(host, terminal)
-    if agent_in_front(argv) is not False:
-        return None
-    return f"{program_name(argv) or 'something'} is in front in {terminal}, not Claude"
+    known = agent_in_front(argv)
+    if known is not False:
+        return known is True, None
+    why = f"{program_name(argv) or 'something'} is in front in {terminal}, not Claude"
+    return False, why
 
 
-def spool_record(spool: Path, record: dict) -> None:
-    """Leave a record for `side digest`: whole under its final name, named by its time."""
+def spool_record(spool: Path, record: dict, suffix: str = "") -> Path:
+    """Leave a record for `side digest`: whole under its final name, named by its time.
+
+    With a claim's suffix it is born claimed, so that no digest takes it meanwhile.
+    """
     private_dir(spool)
     name = f"{time.time():.6f}.json"
     tmp = spool / f".{name}.tmp"
     tmp.write_text(json.dumps(record))
-    tmp.replace(spool / name)
+    return tmp.replace(spool / (name + suffix))
 
 
 # Runs "$@" and, if it fails, leaves why in $SIDE_FAILED: what was being sent, then
@@ -1818,7 +1832,7 @@ def tell(
     where = "the side shell" if slot == 1 else f"side shell {slot}"
     # The person's words go whole; only lines of output are cut to length.
     if only_note is not None:
-        why = not_typed_because(host, terminal) if now else None
+        seen, why = agent_seen(host, terminal) if now else (False, None)
         typed = now and why is None
         lines = [f"Said from {where} with `tell`: {only_note}"]
         what = only_note
@@ -1839,7 +1853,7 @@ def tell(
         found = captured(spool, record) if already else None
         # Asked only now, after every read that can wait on a recording: the agent may
         # have quit in the meantime.
-        why = not_typed_because(host, terminal) if now else None
+        seen, why = agent_seen(host, terminal) if now else (False, None)
         typed = now and why is None
         if already:
             if found is not None and found.capture is not None and found.lines == []:
@@ -1885,7 +1899,7 @@ def tell(
     # (Herdr) holds it for as long as that takes. `tell` runs in the shell's prompt
     # hook, so waiting here freezes the shell: past the grace, the Host is left to
     # deliver by itself.
-    argv = host.tell_argv(terminal, text)
+    argv = host.tell_argv(terminal, text, agent=seen)
     result = run_detachable(
         *argv,
         grace=TELL_GRACE_SECONDS,
@@ -1953,7 +1967,8 @@ def note(slot: int, failed: str | None) -> int:
         if failed is not None:
             spool_record(spool, failure_record(spool, failed))
         return 0
-    if why := not_typed_because(host, terminal):
+    seen, why = agent_seen(host, terminal)
+    if why:
         # Left in the spool, as where nothing is typed: the next digest carries it.
         if failed is not None:
             spool_record(spool, failure_record(spool, failed))
@@ -1969,7 +1984,12 @@ def note(slot: int, failed: str | None) -> int:
         flag = f" --shell {slot}" if slot > 1 else ""
         text = f"Failed in {where}: {failed}\nWhat it printed: `side output{flag}`."
         what = failed
-        paths: list[Path] = []
+        # Kept as a claimed record while the note is on its way: if it is not typed,
+        # as when the agent quit while hc held it, the record gets its name back and
+        # the next digest carries the failure.
+        paths: list[Path] = [
+            spool_record(spool, failure_record(spool, failed), suffix=".claimed")
+        ]
     else:
         # Claimed, so the digest doesn't show them too; given back if sending fails.
         paths = [
@@ -1991,7 +2011,7 @@ def note(slot: int, failed: str | None) -> int:
     # return to it, for the digest.
     try:
         run_detachable(
-            *host.tell_argv(terminal, text),
+            *host.tell_argv(terminal, text, agent=seen),
             grace=0,
             failed=spool / f"tell-failed.{time.time_ns()}",
             what=what[:80],

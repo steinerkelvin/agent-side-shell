@@ -222,7 +222,7 @@ class TmuxHost:
                 result.stderr.strip() or f"tmux send-keys exited {result.returncode}"
             )
 
-    def tell_argv(self, target: str, text: str) -> list[str]:
+    def tell_argv(self, target: str, text: str, *, agent: bool = False) -> list[str]:
         # Typed as keys: a line break in it is a new line in the agent's input box.
         return type_argv(target, text)
 

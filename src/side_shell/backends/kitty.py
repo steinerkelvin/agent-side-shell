@@ -586,7 +586,7 @@ class KittyHost(Remote):
                     or f"kitty @ send-text exited {result.returncode}"
                 )
 
-    def tell_argv(self, target: str, text: str) -> list[str]:
+    def tell_argv(self, target: str, text: str, *, agent: bool = False) -> list[str]:
         # Typed as keys, then Enter on its own: a line break in it is a new line in the
         # agent's input box, as on tmux.
         return ["sh", "-c", TYPE_SCRIPT, "sh", self.socket, target, typed(text), ENTER]
