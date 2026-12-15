@@ -18,10 +18,11 @@ app can also show the side shell in a new window of a plain terminal, such as Gh
 nix profile add github:steinerkelvin/agent-side-shell
 ```
 
-This installs `side` and a shorthand, `cfork`, for `side fork --tab` (`cfork --window` is
-`side fork --window`, and `--no-window` is passed on). The package also puts zsh,
-direnv and jq on `side`'s search path after your own copies. The side shell is always zsh, and it
-loads your normal `~/.zshrc` first.
+This installs `side` and a shorthand, `cfork`, for `side fork --tab`. A place flag given to `cfork`
+takes the place of the `--tab`: `cfork --down` is `side fork --down`, and `cfork --window` is
+`side fork --window`. `--no-window` is passed on. The package also puts zsh, direnv and jq on
+`side`'s search path after your own copies. The side shell is always zsh, and it loads your normal
+`~/.zshrc` first.
 
 Then install the Claude Code plugin. It carries the hook that hands the agent your quiet commands
 at each prompt, and `side fork` needs it to find the session to copy:
@@ -55,17 +56,27 @@ Herdr, tmux and kitty are not installed by this package. Bring your own.
 
 Run these in the agent's terminal, or in a side shell (where they act for the agent's terminal).
 
-- `side` opens a side shell in a pane to the right, or focuses the first one if it is already open.
+- `side` opens a side shell, to the right of the agent's terminal where it can (see Places), or
+  focuses the first one if it is already open.
 - `side new` opens another one, in the lowest free number. `side 2` opens shell 2, or focuses it.
-- `--tab` on `side`, `side new`, `side N` or `side fork` opens a new tab (a new window in tmux)
-  instead of a pane. `--window` opens a new OS window instead. It works only where kitty or a plain
-  terminal window shows the side shell. `--no-window` opens no window, only prints the command
-  that attaches the shell; it works only with a plain terminal window.
+- `--right`, `--down`, `--tab` and `--window` on `side`, `side new`, `side N` or `side fork` say
+  where the new shell goes: a split to the right, a split below, a new tab (a new window in tmux),
+  or a new OS window. A flag is a demand: if the setup cannot do that, `side` says why and starts
+  nothing. Which setup can do what is in Places below. `--no-window` never opens a new OS window
+  for that call.
 - `side tell` sends the agent the result of the last finished command and the end of its output.
 - `side output` prints what recent commands printed. `side wait` blocks until the running command
   ends. `side ls` lists the side shells.
-- `side fork` starts a new Claude session as a copy of the agent's conversation, in a pane to the
-  right. The original goes on untouched.
+- `side fork` starts a new Claude session as a copy of the agent's conversation, placed as a side
+  shell is. The original goes on untouched.
+- `side config` shows the settings in the config file and where each comes from. `side config set`
+  and `side config unset` change the file.
+
+Every time `side` opens or shows a shell it prints one line saying where it is:
+
+```
+side shell 3 (t17g) opened to the right in the Herdr app.
+```
 
 A failed command needs nothing from you. The agent sees something like this:
 
@@ -109,6 +120,103 @@ side ls                   # per shell: state, folder, running or last command, u
 `side screen` prints the shell's current screen, which also works for full-screen programs. `side
 send TEXT` types text into the shell and presses Enter. `side --help` lists every option.
 
+## Places
+
+A new view of a side shell goes in one of four places:
+
+| Flag | Place |
+| --- | --- |
+| `--right` | a split to the right of the agent's terminal |
+| `--down` | a split below it |
+| `--tab` | a new tab (a new window, in tmux) |
+| `--window` | a new OS window |
+
+What each setup can do:
+
+| Setup | `--right` and `--down` | `--tab` | `--window` |
+| --- | --- | --- | --- |
+| Herdr app | yes | yes | no |
+| tmux | yes | yes | no |
+| kitty | only while the tab's layout is `splits` | yes | yes |
+| A plain terminal window | no | no | yes |
+
+**A flag is a demand.** Give one flag per call, on `side`, `side new`, `side N` or `side fork`.
+`side` then does exactly that, or exits with an error and one line naming the reason. No shell is
+started in that case:
+
+```
+side: --window not possible here (tmux cannot open a new OS window).
+```
+
+A flag that cannot be met is refused even when the shell is already open. `--bottom` and the other
+words for a place that `side` does not have are an error too, and the line names the four flags.
+
+**With no flag**, `side` tries a list of places in order and takes the first one that can be done.
+The built-in order is right, down, tab, window. In the config file, `preferred_place` puts places
+in front of it, as a list or as one place:
+
+```toml
+preferred_place = ["down", "right", "tab"]
+```
+
+The places named there are tried in that order, then the rest of the built-in order. It is a
+preference, so the config file never makes `side` fail: a place it names that cannot be done is
+passed over. There is no environment variable for the place.
+
+**Skip lines.** When `side` passes over a place, it prints one line before the line that says where
+the shell opened. It does so when the place was named in `preferred_place`, and when the reason
+depends on the moment: kitty's layout, no terminal set for a window, a terminal value that cannot
+be used, or `detect` finding nothing. A place that a setup can never do is passed over in silence
+when only the built-in order asked for it. Places with the same reason share a line:
+
+```
+right and down not possible here (kitty layout tall).
+To split, run: kitty @ --to unix:/tmp/kitty-1234 goto-layout splits
+side shell 2 (t8) opened in a new tab in kitty.
+```
+
+`side` never switches kitty's layout itself. The second line is a command you can type in any
+window. When kitty is the host of the agent's terminal, it names that window with `--match
+window_id:N`, so it changes the agent's tab. When kitty only shows a Herdr core, it changes the
+active tab of the focused kitty window. When the `splits` layout is not enabled in kitty at all,
+the line says to add `enabled_layouts splits,*` to `kitty.conf` instead.
+
+**Turning windows off.** `open_window = false` in the config file, or `--no-window` for one call,
+takes `window` out of every order, the built-in one too. `--window` for one call still opens one,
+even with `open_window = false`. `--window` together with `--no-window` is an error.
+`--no-window` is accepted under every setup. Where no new OS window could open anyway it changes
+nothing.
+
+**When no place works**, as with a Herdr core that has no app and no terminal set, or with windows
+turned off, the shell still starts. It has no window, and `side` prints the command that attaches
+it:
+
+```
+side shell 1 (t17g) started with no window. Attach it with:
+hc attach t17g
+```
+
+The line says where the shell is, in one of these shapes:
+
+```
+side shell 3 (t17g) opened to the right in the Herdr app.
+side shell 3 (t17g) opened below in tmux.
+side shell 3 (t17g) opened in a new tab in kitty.
+side shell 3 (t17g) opened in a new window in tmux.
+side shell 3 (t17g) opened in a new Ghostty window.
+side shell 3 (t17g) focused in the Herdr app.
+fork 2 (t5) opened to the right in the Herdr app.
+```
+
+`side` and `side N` only focus a shell that already has a pane. For a shell that is running but gets
+no view this time, as with a plain terminal window, which `side` cannot find again, the line is:
+
+```
+side shell 1 is already running (t17g). side did not open a window for it this time. To see it: hc attach t17g
+```
+
+The attach command in it is the one for the setup in use.
+
 ## Five setups
 
 `side` picks one from the environment: `HC_TERMINAL_ID` means Herdr, `TMUX_PANE` means tmux,
@@ -126,7 +234,7 @@ Which one to use:
 | --- | --- | --- |
 | Herdr app | Recommended | A failure reaches the agent at once, because Herdr holds a message back while you have a half-typed draft. It has the keys to open a side shell and a fork. It is the setup `side` has been used in most. |
 | tmux | Supported | Used with real Claude Code sessions. tmux cannot see a draft, so results wait for your next prompt unless you pass `--push`. |
-| kitty | New | The same trade-off as tmux. Tested against a real kitty, not yet with a real Claude Code session. |
+| kitty | Supported | The same trade-off as tmux. Used with a real Claude Code session: `side --tab`, `side new --push --tab`, `tell`, a pushed failure that submitted in the input box, and `side output --unread`. |
 | kitty over a Herdr core | New | For a Herdr core without the app. Not yet tried on a real desktop. |
 | A plain terminal window over a Herdr core | New | Opens a window and nothing more: `side` cannot find or focus it again. Not yet tried on a real desktop. |
 
@@ -141,6 +249,9 @@ the agent's input box has an unfinished draft, so a note never gets mixed into w
 typing. It goes once you send or clear the draft. If the draft stays, `side tell` says so and
 returns.
 
+The app can open a split to the right or below, or a new tab, for the side shell. It has no new OS
+window, so `--window` is refused here.
+
 Closing a side shell tells the agent only when it has commands the agent has not heard of yet.
 
 `side fork --notify` also asks Herdr to tell the agent when the fork is blocked, failed or exited.
@@ -149,9 +260,10 @@ is held. It does nothing outside Herdr.
 
 ### tmux
 
-Run `side` in the pane where the agent runs. The side shell is another pane in the same window, or
-with `--tab` a new window. `side` uses `$TMUX` to find the server, so a side shell is always on
-the agent's own server.
+Run `side` in the pane where the agent runs. The side shell is another pane in the same window,
+to the right by default, or below with `--down`, or with `--tab` a new window. tmux has no new OS
+window, so `--window` is refused. `side` uses `$TMUX` to find the server, so a side shell is always
+on the agent's own server.
 
 By default tmux is "digest only": `side` types nothing into the agent's pane. tmux cannot tell
 whether the agent's input box holds a half-written draft, and a message typed into it would be
@@ -172,9 +284,9 @@ same without changing the shell.
 ### kitty
 
 Run `side` in the kitty window where the agent runs. The side shell is another kitty window: a
-split to the right of the agent's window, with `--tab` a new tab, or with `--window` a new OS
-window. `side` drives kitty through remote control (`kitty @`), so it needs these settings in
-`kitty.conf` (or the equivalent command-line options):
+split to the right of the agent's window by default, a split below with `--down`, with `--tab` a
+new tab, or with `--window` a new OS window. `side` drives kitty through remote control
+(`kitty @`), so it needs these settings in `kitty.conf` (or the equivalent command-line options):
 
 ```
 allow_remote_control socket-only
@@ -184,9 +296,10 @@ enabled_layouts splits,*
 
 kitty puts the socket in `KITTY_LISTEN_ON` in each of its windows. `SIDE_KITTY_SOCKET` names
 another one. Without either, `side` uses `/tmp/kitty-<KITTY_PID>`, the socket of the kitty the
-window belongs to, and never another kitty's. A split to the right needs the `splits` layout to be
-the current layout of the agent's tab. If it is not, `side` stops with a message naming the fix,
-`kitty @ goto-layout splits`.
+window belongs to, and never another kitty's. A split needs the `splits` layout to be the current
+layout of the agent's tab. If it is not, `side --right` and `side --down` stop with a line naming
+the fix, and a plain `side` passes over the splits and opens a tab, with the same line first (see
+Places). `side` does not change the layout.
 
 Like tmux, kitty is "digest only" by default. It cannot see a half-written draft in the agent's
 input box either, so failures, `tell` messages and quiet commands wait for `side digest` at the
@@ -202,14 +315,19 @@ side shell in a kitty window that runs `hc attach <terminal>`. The settings abov
 `herdr-app` need not be installed.
 
 With no `SIDE_VIEWER`, `side` opens the shell where you see the agent's terminal. It asks the
-Herdr app whether it has a pane for it, and each kitty that answers on a `/tmp/kitty-*` socket (or
-only the one `SIDE_KITTY_SOCKET` or `KITTY_LISTEN_ON` names) whether a window runs
-`hc attach <terminal>` for the same Herdr core. Only sockets that are yours are asked, and a kitty
-that does not list its windows within a second is passed over. `SIDE_KITTY_SOCKETS` sets another
-pattern than `/tmp/kitty-*`. If only one
-shows it, that one is used. If both do, kitty is used only when its window, tab and OS window all
-have the focus; otherwise the app is. If neither does, the app is used, or kitty when the app has
-no window and `KITTY_LISTEN_ON` or `SIDE_KITTY_SOCKET` is set. `SIDE_VIEWER=kitty` forces kitty.
+Herdr app (`herdr-app ls`) whether it has a pane for it, and each kitty that answers on a
+`/tmp/kitty-*` socket (or only the one `SIDE_KITTY_SOCKET` or `KITTY_LISTEN_ON` names) whether a
+window runs `hc attach <terminal>` for the same Herdr core. Only sockets that are yours are asked,
+and a kitty that does not list its windows within a second is passed over. `SIDE_KITTY_SOCKETS`
+sets another pattern than `/tmp/kitty-*`. If only one shows it, that one is used. If both do,
+kitty is used only when its window, tab and OS window all have the focus; otherwise the app is.
+
+If neither shows it, an app that does not show the agent's terminal counts as absent. That holds
+even when the app has a window, since you are not looking there. Then `side` uses kitty when
+`KITTY_LISTEN_ON` or `SIDE_KITTY_SOCKET` is set, else a plain terminal window when there is a
+display (see below). With neither, the shell starts with no window and `side` prints the attach
+command. The question to the app costs one `herdr-app ls` a call, and is not asked when
+`SIDE_VIEWER` is set. `SIDE_VIEWER=kitty` forces kitty.
 
 `side` finds a window it opened again by a user variable on the window, `side_address`, and finds
 a window you opened by hand with `hc attach` by its command line. A shell opened to the right
@@ -219,82 +337,152 @@ watching.
 ### A Herdr core in a plain terminal window
 
 This is for a Herdr core (`hc`) whose terminals you look at in a plain terminal emulator, Ghostty
-for example, with no Herdr app. When the agent runs in a Herdr terminal, the Herdr app has no
-window, no kitty applies (the rules above come first), and there is a display (`DISPLAY` or
-`WAYLAND_DISPLAY` is set), `side` opens the new side shell in a new OS window of a terminal
-program. That window runs `hc attach <side shell>`, with the `HC_SESSION`, `HC_SOCKET` and
-`XDG_RUNTIME_DIR` that `side` has, so it reaches the same core. It is started apart from `side`,
-so it stays open after `side` exits. `side` also prints the command to attach the shell by hand:
+for example, with no Herdr app. When the agent runs in a Herdr terminal, no Herdr app window shows
+the agent's terminal, no kitty applies (the rules above come first), and there is a display
+(`DISPLAY` or `WAYLAND_DISPLAY` is set), `side` opens the new side shell in a new OS window of a
+terminal program. That window runs `hc attach <side shell>`, with the `HC_SESSION`, `HC_SOCKET`
+and `XDG_RUNTIME_DIR` that `side` has, so it reaches the same core. It is started apart from
+`side`, so it stays open after `side` exits:
 
 ```
-Opened a new terminal window for it.
-Attach it with: hc attach side-t2
-side shell 1: side-t2
+side shell 1 (t2) opened in a new Ghostty window.
 ```
 
 The terminal program is the first of these that is set:
 
 1. the `SIDE_TERMINAL` variable;
 2. `terminal` in the config file (see below);
-3. the `TERMINAL` variable;
-4. the first of `kitty`, `ghostty` and `i3-sensible-terminal` found on `PATH`.
+3. the `TERMINAL` variable.
 
-A value is a command line with arguments, split as a shell would split it. `side` adds `-e` and
-the attach command after it: `ghostty --title=side` runs `ghostty --title=side -e hc attach
-side-t2`. If it contains `{}`, no `-e` is added and the attach command takes the place of each
-`{}`: `foot {}` runs `foot hc attach side-t2`. A `{}` inside a word gets the command quoted as a
-shell would need it: `sh -c 'exec {}'` runs `sh -c 'exec hc attach side-t2'`. A value that does not
-start with a program, such as `""` or `{}`, is an error. kitty and Ghostty take `-e` and the command after
-it. `i3-sensible-terminal` passes its arguments to the terminal it picks; one whose `-e` takes the
-whole command as one string, such as `gnome-terminal`, fails there.
+`side` does not guess one. With none set, no window opens, and `side` says how to set one before
+it prints the attach command:
 
-Every place is a new OS window here. Plain `side`, `--tab` and `--window` all open one, because a
-plain terminal has no pane or tab that `side` can reach. `--no-window` opens none for that call and
-only prints the command. Without a display, as in ssh or mosh, nothing is opened and `side` prints
-the same two lines as before: `No Herdr app window to show it in.` and
-`Attach it with: hc attach side-t2`.
+```
+window not possible here (no terminal set).
+Set one with `side config set terminal <program>`, the SIDE_TERMINAL or TERMINAL variable, or the value detect.
+side shell 1 (t2) started with no window. Attach it with:
+hc attach t2
+```
 
-A side shell that is already running gets no second window. `side` cannot ask a plain terminal
-what it shows, so it cannot tell whether a window for the shell is still open. A second `side`, or
-`side N` for a running shell, only prints the attach command, with or without `--window`. Only a
-run that starts a shell opens a window: `side` or `side N` when that shell is not running, `side
-new`, or `side fork`. If the terminal cannot be started, or exits with an error within half
-a second, the side shell keeps running and `side` prints one line saying what failed, with the
-attach command.
+A value is a command line with arguments, split as a shell would split it. `side` adds `-e` and the
+attach command after it: `ghostty --title=side` runs `ghostty --title=side -e hc attach t2`. If it
+contains `{}`, no `-e` is added and the attach command takes the place of each `{}`: `foot {}` runs
+`foot hc attach t2`. A `{}` inside a word gets the command quoted as a shell would need it: `sh -c
+'exec {}'` runs `sh -c 'exec hc attach t2'`. A value that does not start with a program, such as
+`""` or `{}`, is an error. kitty and Ghostty take `-e` and the command after it.
+`i3-sensible-terminal` passes its arguments to the terminal it picks; one whose `-e` takes the whole
+command as one string, such as `gnome-terminal`, fails there.
+
+**detect.** The value `detect`, in `SIDE_TERMINAL` or in the config file, means: use the terminal
+program that shows the agent's terminal. In `TERMINAL`, which other programs read too, it is only
+a program name. `detect` takes one step. Among your processes, it looks for a Herdr client started
+as `hc attach <the agent's terminal>` for the same Herdr core, which is how kitty's viewer
+recognises a window that shows the terminal. It then takes the terminal emulator that client runs
+under. A client that names no terminal, a bare `hc attach`, is not looked at. If two windows show
+the terminal, the first found, by process id, is used.
+
+To find the emulator, `side` walks up the parents of the client. The emulator is the first
+ancestor whose controlling terminal differs from the client's. It is refused when it is tmux,
+screen, zellij, sshd, sshd-session or mosh-server, or when it has neither `DISPLAY` nor
+`WAYLAND_DISPLAY` in its environment. The result is turned into a program that can be started: Nix
+wraps programs as `.name-wrapped`, so the plain name is used when it is on `PATH`, and otherwise
+the path of the executable. This reads `/proc`, so it works on Linux only, and only for your own
+processes. A process it cannot read is passed over.
+
+When there is no such client, or no emulator can be established, the result is the same as with
+nothing set, with the first line changed to say that detection found nothing:
+
+```
+window not possible here (detect found no terminal that shows t2).
+```
+
+A new terminal gets the window only for a run that starts a shell. `side` cannot ask a plain
+terminal what it shows, so it cannot tell whether a window for a running shell is still open. A
+second `side`, or `side N` for a running shell, only prints the attach command line shown under
+Places, with or without `--window`. Only a run that starts a shell opens a window: `side` or `side
+N` when that shell is not running, `side new`, or `side fork`. If the terminal cannot be started,
+or exits with an error within half a second, the side shell keeps running and `side` prints one
+line saying what failed, then the attach command.
+
+A plain terminal can open nothing but a window. `--right`, `--down` and `--tab` are refused here
+with one line. `cfork` has `--tab` as its default, so here type `cfork --window`. Plain `side` and
+`--window` open a window. `--no-window` opens none for that call and only prints the command.
+Without a display, as in ssh or mosh, nothing is opened, and `side` prints:
+
+```
+No Herdr app window to show it in.
+side shell 1 (t2) started with no window. Attach it with:
+hc attach t2
+```
 
 `SIDE_VIEWER=terminal` forces this viewer. A side shell started this way passes `DISPLAY`,
 `WAYLAND_DISPLAY`, `XAUTHORITY` and `SIDE_TERMINAL` on to a `side` typed in it.
 
 ## Config file
 
-`side` reads `${XDG_CONFIG_HOME:-~/.config}/side/config.toml` if it exists. It is optional. Two
+`side` reads `${XDG_CONFIG_HOME:-~/.config}/side/config.toml` if it exists. It is optional. Three
 keys are read for now:
 
 ```toml
-# The terminal program for a plain terminal window (see above).
+# The terminal program for a plain terminal window (see above), or detect.
 terminal = "ghostty --title=side"
-# false: never open a plain terminal window; only print the attach command.
+# false: never open a new OS window, unless --window asks for one.
 open_window = true
+# Places to try first, in this order. The rest of right, down, tab, window follow.
+preferred_place = ["down", "right", "tab"]
 ```
 
 `SIDE_TERMINAL` wins over `terminal`. `TERMINAL` does not: it is a general setting that other
-programs read too, so the file's `terminal` comes first. `--window` opens a window for one call
-even with `open_window = false`, and `--no-window` opens none even with `true`. Like any window
-here, `--window` opens one only for a run that starts a shell: for a shell already running, use
-`side new --window` or the attach command. A key `side` does
-not know is ignored. A file that is not valid TOML, or a value of the wrong type, stops `side`,
-`side new`, `side N` and `side fork` with one line naming the file and the key, before anything
-starts.
+programs read too, so the file's `terminal` comes first. The other keys have no variable. How
+`open_window` and `preferred_place` work is under Places. Like any window here, `--window` opens
+one only for a run that starts a shell: for a shell already running, use `side new --window` or
+the attach command. A key `side` does not know is ignored. A file that is not valid TOML, or a
+value of the wrong type, stops `side`, `side new`, `side N` and `side fork` with one line naming
+the file and the key, before anything starts.
 
-## --window and --no-window
+### side config
 
-`--window` means a new OS window, wherever `side` can open one: with kitty, and with a plain
-terminal window, where it is what happens anyway (for a run that starts a shell). `--no-window` means no new OS window for this
-call: with a plain terminal window, `side` only prints the attach command. Both go with `side`,
-`side new`, `side N` and `side fork`, and `cfork` passes them on. Under the Herdr app, tmux and
-kitty the shell goes in a pane or tab of a window already open, so `--no-window` is refused there,
-with one line, before anything starts; so is `--window` under the Herdr app and tmux. Giving both,
-or `--tab` with `--window`, is an error.
+`side config` prints the path of the file, then each setting with the value in effect and where it
+comes from: the environment (naming the variable), the file, or the default:
+
+```
+/home/you/.config/side/config.toml (no file yet)
+terminal = "detect"  (environment, SIDE_TERMINAL)
+open_window = true  (default)
+preferred_place = []  (default)
+```
+
+A terminal that is not set shows as `(none)`. A file that `side` cannot use makes `side config`
+stop with the same error the other commands give.
+
+`side config set KEY VALUE` and `side config unset KEY` write the file. They make the folder and
+the file when they are missing. A value is checked as `side` checks the file when it reads it. An
+unknown key or a bad value is one line of error, and nothing is written. A list is comma
+separated on the command line, and always written as an array:
+
+```sh
+side config set preferred_place down,right,tab
+side config set open_window false
+side config unset terminal
+```
+
+An empty VALUE for `preferred_place` means an empty list. An empty item, as in `tab,,right`, is
+refused. Unsetting a key that is not set changes nothing and says so.
+
+The standard library cannot write TOML, so `set` and `unset` edit the line of that key (or the
+lines of an array that spans several) and leave everything else as it was, comments included. A
+comment at the end of the replaced line stays. Comment lines inside an old array stay above the
+new line. For `unset`, a comment at the end of the removed line becomes a line of its own, so it
+is not lost, and it can look stray afterwards. A new key goes after the last top-level key, or else
+above the first table. After the edit, the text must parse and give the value meant, and the file
+must be one `side` would accept. Otherwise nothing is changed. That means a good `set` can repair
+a wrong value in the file, but nothing here repairs a file that is not valid TOML.
+
+The file is written through a temporary file in the same folder and renamed over the old one. The
+file's mode and its line endings are kept, and a new file gets the mode a new file normally gets.
+A link at that path is replaced and not followed, so a link planted there cannot send the write
+somewhere else. A `config.toml` that is a link you keep, such as one Home Manager manages, becomes
+a plain file after a `set`. There is no `side config edit`.
 
 ## With Claude Code's sandbox
 
@@ -305,8 +493,8 @@ If you change nothing, `side output` still prints what was asked for, because re
 It cannot save how far the agent has read, so it prints one line saying so and the same output
 counts as unread next time. `side wait` works too. What asks Herdr, tmux or kitty needs the
 socket and fails or knows less: `side screen`, `side send`, `side tell`, and whether a shell is
-still open in `side ls`. The digest and the notes typed by the side shell are not affected: the prompt hook
-and the side shell run outside the sandbox.
+still open in `side ls`. The digest and the notes typed by the side shell are not affected: the
+prompt hook and the side shell run outside the sandbox.
 
 To let the read marks be saved, allow writes to the one folder that holds them, in your
 `settings.json`:
@@ -336,20 +524,30 @@ there.
 
 ## Limits and known problems
 
+What follows says what was tested and how. Most of it ran against real programs on a virtual X
+display (Xvfb, with software GL), with private sockets and temporary folders, so that nothing
+touched a running desktop. `docs/testing.md` shows how to repeat that. What is listed as not
+tried was not tried.
+
 - A bare terminal emulator other than kitty cannot run the agent and the side shell by itself.
   Something has to read the shell's screen and type into the agent's terminal, and a plain
   terminal emulator with no remote control can do neither. It can only show a Herdr core's
   terminal, in a new window `side` opens and then cannot find again.
-- Plain terminal window: `side` does not detect which terminal you use. A Herdr terminal has the
-  core's environment, not the one of the window you see it in, and `TERM_PROGRAM=ghostty` is also
-  what the Herdr app sets. Name it with `SIDE_TERMINAL` or `terminal` in the config file. The
-  window is never found again: a side shell already running only gets the attach command, even if
-  its window was closed. Tried for real only on a virtual X display (Xvfb, with software GL), with
-  an isolated Herdr core: kitty 0.49 (named in the config file, and found on `PATH`) and Ghostty
-  1.4.0 (`SIDE_TERMINAL=ghostty`) each opened a window that ran `hc attach` on the side shell.
-  For kitty the test also saw the shell's output in the window; for Ghostty only that the window
-  ran `hc attach` and stayed attached. Wayland, a real desktop, `i3-sensible-terminal`, and the
-  `{}` placeholder with a real terminal were not tried.
+- Plain terminal window: `side` guesses no terminal. A Herdr terminal has the core's environment,
+  not the one of the window you see it in, and `TERM_PROGRAM=ghostty` is also what the Herdr app
+  sets. Name the terminal with `SIDE_TERMINAL`, `terminal` in the config file or `TERMINAL`, or
+  use the value `detect`. `detect` is one step: it needs an `hc attach <the agent's terminal>`
+  running now, and finds nothing for a terminal that no window shows. The window is never found
+  again: a side shell already running only gets the attach command, even if its window was closed.
+  Tried for real on a virtual X display with an isolated Herdr core: kitty 0.49 and Ghostty 1.4.0
+  each opened a window that ran `hc attach` on the side shell, when named with `SIDE_TERMINAL` or
+  in the config file. For kitty the test also saw the shell's output in the window; for Ghostty
+  only that the window ran `hc attach` and stayed attached. `detect` found kitty and found
+  Ghostty, each from a window of its own that the test started and attached to the agent's
+  terminal, and it turned the Nix-wrapped names (`.kitty-wrapped`, `.ghostty-wrapped`) into plain
+  program names. Not tried: Wayland, a real desktop, `i3-sensible-terminal`, the `{}` placeholder
+  with a real terminal, and a multiplexer or ssh login as the thing `detect` must refuse (that is
+  only covered by unit tests with a made-up `/proc`).
 - Claude Code only. The hook, the session lookup for `side fork` and the plugin are built around
   it.
 - `side` finds the agent by its terminal, and a terminal can outlive the session in it. Two checks
@@ -375,47 +573,61 @@ there.
     made once, before the send starts. If you quit Claude during that hold, the held text can
     still be typed at the shell afterwards; `side` cannot recall it.
   - `side digest` compares the session id the prompt hook reports with the one recorded for the
-    terminal. When they differ, the digest starts with one line saying a new session began in
-    this terminal and that what follows was recorded before its first prompt, with the first eight
-    characters of the earlier id. The commands, failures and `tell` messages are all still
-    listed. `/clear` starts a new session. Whether `claude --resume` keeps its id was not checked; if it does not,
-    the line shows up on the first prompt after a resume, which is true but not needed. Resuming
-    the same session in the same terminal gives no line. The terminal remembers the last few
-    session ids it ran, and an id it has run before gives no line either: a nested `claude -p`
-    run uses its own id for a prompt, and the session it interrupted must not look new when it
-    comes back. The cost is that going back to an older session (`--resume`) after another one
-    has run is not noticed, and the records in between are shown to it without the line.
+    terminal. When they differ, the digest starts with one line saying a new session began in this
+    terminal and that what follows was recorded before its first prompt, with the first eight
+    characters of the earlier id. The commands, failures and `tell` messages are all still listed.
+    `/clear` starts a new session. Whether `claude --resume` keeps its id was not checked; if it
+    does not, the line shows up on the first prompt after a resume, which is true but not needed.
+    Resuming the same session in the same terminal gives no line. The terminal remembers the last
+    few session ids it ran, and an id it has run before gives no line either: a nested `claude -p`
+    run uses its own id for a prompt, and the session it interrupted must not look new when it comes
+    back. The cost is that going back to an older session (`--resume`) after another one has run is
+    not noticed, and the records in between are shown to it without the line.
 - `side fork` copies the session that last received a prompt in the agent's terminal, found by the
   hook. After `/clear` it names the old session until the next prompt. A nested `claude -p` run
   from the agent's terminal overwrites that record; unset `HC_TERMINAL_ID`
   (`TMUX_PANE` on tmux, `KITTY_WINDOW_ID` on kitty) for such a call.
   Quitting Claude in the fork closes its pane. An agent that starts a fork cannot pass
-  `--permission-mode auto`.
+  `--permission-mode auto`. `cfork` is `side fork --tab`, and a plain terminal window cannot open
+  a tab, so there it needs `cfork --window`.
+- Herdr app: `--right`, `--down` and `--tab` go through `herdr-app do terminal.keep --place`, which
+  the app's own command list says takes right, down and tab. The place options and the rule that
+  an app which does not show the agent's terminal counts as absent were not run against a live app
+  window. They were tested with unit tests and with a stand-in for `herdr-app`: one that says it
+  has no window, and one that lists a window with another terminal in it.
 - tmux: it has been used with a real Claude Code session in the default mode, where notes wait
-  for the digest. `--push` has only been run against a stand-in for the agent, so whether a line
-  break typed with `send-keys` acts as a newline in Claude's input box is assumed, not checked.
-  Codex was not tried. tmux inside a Herdr terminal with a real session was not tried since tmux
-  became the choice there. Only tmux 3.7b was tested; the
+  for the digest. `--right`, `--down` and `--tab`, and the refusal of `--window`, were tested
+  against a private tmux server, not a real session. `--push` has only been run against a stand-in
+  for the agent, so whether a line break typed with `send-keys` acts as a newline in Claude's input
+  box is assumed, not checked. Codex was not tried. tmux inside a Herdr terminal with a real
+  session was not tried since tmux became the choice there. Only tmux 3.7b was tested; the
   commands used need 3.0 or later. Pane ids start at `%0` on every server and again after a
   restart, so each tmux server, and each run of one, keeps its own spools.
-- kitty: tested only on a virtual display, with kitty 0.49, alone and with an isolated Herdr core,
-  and with a stand-in for `herdr-app` in the tests of which viewer is chosen. A real `kitty.conf`
-  on a real screen was not tried, nor a real Claude session in a kitty window, so whether text
-  and Enter typed with `kitty @ send-text` submit a message in Claude's input box is assumed, not
-  checked. Text is typed as it is: a line break acts as Enter or a new line, and other control
-  characters reach the window raw, as with tmux's `send-keys`. The side shell's window starts
-  with kitty's environment plus what `side` names, as a tmux pane starts with the server's.
-  `side screen --lines L` gets the whole history from kitty and keeps the screen and the L lines
-  above it. The side shell's hook does not read kitty's
-  screen, so for a command the recorder kept nothing of, `side output` has no fallback. A window
-  `side` opens over Herdr runs `hc attach` with kitty's environment plus the `HC_SESSION`,
-  `HC_SOCKET` and `XDG_RUNTIME_DIR` that `side` has, so it reaches the same core as `side`.
+- kitty: used with a real Claude Code session for `side --tab`, `side new --push --tab`, `tell`, a
+  pushed failure that submitted in the input box, and `side output --unread`. The rest of kitty was
+  tested only on a virtual display, with kitty 0.49, alone and with an isolated Herdr core, and with
+  a stand-in for `herdr-app` in the tests of which viewer is chosen. That covers `--right`,
+  `--down`, `--tab` and `--window`, the `tall` layout that refuses a split and the command it
+  prints, and the same command run to fix it. Text is typed as it is: a line break acts as Enter or
+  a new line, and other control characters reach the window raw, as with tmux's `send-keys`. The side shell's window starts with kitty's environment plus what `side` names, as a
+  tmux pane starts with the server's. `side screen --lines L` gets the whole history from kitty and
+  keeps the screen and the L lines above it. The side shell's hook does not read kitty's screen, so
+  for a command the recorder kept nothing of, `side output` has no fallback. A window `side` opens
+  over Herdr runs `hc attach` with kitty's environment plus the `HC_SESSION`, `HC_SOCKET` and
+  `XDG_RUNTIME_DIR` that `side` has, so it reaches the same core as `side`. If kitty's layout
+  changes between the check and the launch, the kitty viewer over Herdr can still fail after the
+  shell was started, which leaves the shell running with no window.
 - Which viewer shows the agent's Herdr terminal: a kitty window running a bare `hc attach`, which
   asks which terminal to show, names none, so `side` cannot tell what it shows and does not
   guess. `side` cannot see which window has the focus in the Herdr app, so when both show the
   terminal and kitty's window does not have the focus, the app is used. A window you opened by
   hand with `hc attach <terminal>` is matched to its core through `/proc`, so off Linux only a
   window that `side` opened is found.
+- `side config`: `set` and `unset` were tested by unit tests on temporary files (comments,
+  multi-line arrays, a missing file, CRLF line endings, a planted link) and through the real command
+  line in one integration test. They replace a symlinked `config.toml` with a plain file. The
+  comment left by `unset` can look stray. A terminal that fails to start after the shell started
+  leaves the shell running and `side` exits with 0.
 - The plugin has not been installed from the marketplace or loaded in a live Claude Code session.
   That the digest hook fires on a prompt, and the held-tells band under Herdr, are untested.
 - The Nix package has not been built from this repository yet: `nix build`, `nix flake check` and
@@ -452,8 +664,11 @@ points into the test's own folder, so no test reaches your kitty. A terminal tha
 itself gets a private Xvfb display, with `WAYLAND_DISPLAY` and the session bus removed and a
 variable naming the test's folder; afterwards the helper ends every process that carries that
 variable. The test process itself, and the unit tests, run with `DISPLAY` and `WAYLAND_DISPLAY`
-removed. The Ghostty test runs when `ghostty` is on `PATH` (the dev shell does not supply it).
+removed. The Ghostty tests run when `ghostty` is on `PATH` (the dev shell does not supply it).
 Each helper checks that what it is about to stop lives in its own temporary folder.
+
+To repeat any of this by hand, with real kitty, Ghostty, tmux and Herdr terminals on a private
+display and no person at the screen, see [docs/testing.md](docs/testing.md).
 
 ## Licence
 
