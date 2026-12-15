@@ -175,7 +175,7 @@ _side_precmd() {
   _side_cmd=
   # Same test as preexec, on the raw text: a leading tab is not a leading space.
   if [[ $raw == ' '* ]]; then
-    _side_tell= _side_note= _side_edit=
+    _side_tell= _side_note= _side_edit= _side_now=
     _side_not_running
     _side_report 'state=idle:app=side-shell'
     return 0
@@ -183,17 +183,17 @@ _side_precmd() {
   _side_mark "D;$rc;side=$_side_t0"
   # `tell` alone is not a command to report: it sends the one logged before it.
   if [[ $_side_tell == (previous|help) ]]; then
-    local asked=$_side_tell
-    _side_tell=
+    local asked=$_side_tell push=$_side_now
+    _side_tell= _side_now=
     _side_not_running
     _side_report 'state=idle:app=side-shell'
     [[ $asked == help ]] && return 0
     _side_edit_note || return 0
     if [[ -n $_side_note ]]; then
       # One word with its option, so that words starting with a dash stay words.
-      side tell --shell ${SIDE_SLOT:-1} "--only-note=$_side_note"
+      side tell --shell ${SIDE_SLOT:-1} ${push:+--push} "--only-note=$_side_note"
     else
-      side tell --shell ${SIDE_SLOT:-1}
+      side tell --shell ${SIDE_SLOT:-1} ${push:+--push}
     fi
     return 0
   fi
@@ -234,7 +234,8 @@ _side_precmd() {
     side note --shell ${SIDE_SLOT:-1} --failed "${line#$tag}"
   fi
   if [[ -n $_side_tell ]]; then
-    _side_tell=
+    local push=$_side_now
+    _side_tell= _side_now=
     # A `tell -e` left empty sends nothing: a failure still gets its note.
     if ! _side_edit_note; then
       if [[ $state == error ]]; then
@@ -243,7 +244,7 @@ _side_precmd() {
       fi
       return 0
     fi
-    side tell --shell ${SIDE_SLOT:-1} ${_side_note:+"--note=$_side_note"}
+    side tell --shell ${SIDE_SLOT:-1} ${push:+--push} ${_side_note:+"--note=$_side_note"}
   fi
 }
 
@@ -284,15 +285,26 @@ _side_edit_note() {
 # starting with any words; quitting with text in it makes that text the words.
 # Quitting it empty, or with an error (`:cq`), sends nothing. The last text sent is
 # kept in $SIDE_SPOOL/tell-last.md.
-typeset -g _side_tell= _side_note= _side_edit=
+#
+# `tell -p` (or `--push`) has this one message typed into the agent's terminal now, where
+# the shell otherwise leaves it for the agent's next prompt (tmux, kitty). Options come
+# first, in any order; `--` ends them, for words that start with a dash.
+typeset -g _side_tell= _side_note= _side_edit= _side_now=
 tell() {
   # Hands back the status it was called with, so that `make; tell` logs make's.
   local rc=$?
-  _side_edit=
-  if [[ $1 == (-e|--editor) ]]; then
-    _side_edit=1
+  _side_edit= _side_now=
+  local help=
+  while (( $# )); do
+    case $1 in
+      -e|--editor) _side_edit=1 ;;
+      -p|--push) _side_now=1 ;;
+      -h|--help) help=1 ;;
+      --) shift; break ;;
+      *) break ;;
+    esac
     shift
-  fi
+  done
   _side_note="$*"
   # On a line of its own: the first word, with nothing chained before or after it.
   local -a words=(${(z)_side_cmd})
@@ -305,9 +317,9 @@ tell() {
     esac
   done
   # Help is printed here and sends nothing; on a line of its own it is not logged either.
-  if [[ $1 == (-h|--help) ]]; then
+  if [[ -n $help ]]; then
     [[ $_side_tell == previous ]] && _side_tell=help || _side_tell=
-    _side_edit= _side_note=
+    _side_edit= _side_note= _side_now=
     "${_side_bin[@]}" --help | sed -n '/^side tell/,/^$/p'
   fi
   return $rc

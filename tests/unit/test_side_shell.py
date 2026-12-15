@@ -597,12 +597,16 @@ class SeveralShellsTests(WaitTests):
         self.second = self.spool / "2"
         self.second.mkdir()
 
+    def test_shell_1_alone_is_not_named(self):
+        self.record("1.json", "one")
+        self.assertIn("- exit=0", self.digest().splitlines()[1])
+
     def test_the_digest_interleaves_and_names_later_shells(self):
         self.record("1.json", "one")
         self.spool = self.second
         self.record("2.json", "two")
         lines = self.digest().splitlines()
-        self.assertIn("- exit=0", lines[1])
+        self.assertIn("- shell=1 exit=0", lines[1])
         self.assertIn("- shell=2 exit=0", lines[2])
         self.assertEqual(self.digest(), "")
 

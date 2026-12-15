@@ -112,7 +112,7 @@ side output [--shell N] [--unread | --last K] [--peek]
 side send [--shell N] TEXT
               Type TEXT into the shell and press Enter. If a command is running, it gets
               the text.
-side tell [--shell N] [--note TEXT | --only-note TEXT]
+side tell [--shell N] [--push] [--note TEXT | --only-note TEXT]
               Send the agent the result of the shell's last finished command and the
               end of its output, with TEXT as a note; or only TEXT. In a side shell,
               type `long-build && tell [words]`: it is sent once that whole line has
@@ -124,7 +124,9 @@ side tell [--shell N] [--note TEXT | --only-note TEXT]
               returns, and the message goes once the draft is sent or cleared. Where
               nothing is typed (tmux or kitty without --push), tell says the message
               waits and `side digest` hands it over at the agent's next prompt.
-              `tell -h` (--help) prints this help and sends nothing.
+              `tell -p [words]` (--push) types this one message now all the same:
+              into a draft, if the agent's input box holds one. Options come first;
+              `--` ends them. `tell -h` (--help) prints this help and sends nothing.
 
 side note --shell N (--failed LINE | --closed)
               The hook's messages to the agent: a failed command, and the shell closing
@@ -184,6 +186,16 @@ def current_host() -> Host:
 def current_viewer(host: Host) -> Viewer:
     """The Viewer that shows the Host's terminals: SIDE_VIEWER, else the Host's own."""
     return backends.select_viewer(host, lambda *argv, **limits: run(*argv, **limits))
+
+
+def faint(text: str) -> str:
+    """The text in the terminal's faint colour, for an explanation under a result.
+
+    Plain where the output is not a terminal, or NO_COLOR is set.
+    """
+    if not sys.stdout.isatty() or os.environ.get("NO_COLOR"):
+        return text
+    return f"\033[2m{text}\033[0m"
 
 
 def push_wanted() -> bool:
@@ -859,9 +871,9 @@ def fork(
     return 0
 
 
-def shell_tag(slot: int) -> str:
-    """Later shells are named in each row; shell 1 reads as it always has."""
-    return f"shell={slot} " if slot > 1 else ""
+def shell_tag(slot: int, several: bool) -> str:
+    """Each row names its shell once a later shell is among them; shell 1 alone does not."""
+    return f"shell={slot} " if several else ""
 
 
 # After a command whose shell has been replaced by a new one in the same slot.
@@ -878,8 +890,9 @@ def format_digest(entries: list[dict]) -> str:
         quiet = [n for n, e in enumerate(commands) if not e.get("failed")]
         dropped = set(quiet[:-MAX_COMMANDS])
         listed = [e for n, e in enumerate(commands) if n not in dropped]
+        several = any(e.get("shell", 1) > 1 for e in listed)
         rows = [
-            f"- {shell_tag(e.get('shell', 1))}"
+            f"- {shell_tag(e.get('shell', 1), several)}"
             f"exit={e['exit']} dur={e['dur']}s cwd={e['cwd']} cmd={e['cmd']}"
             f"{GONE_MARK if e.get('gone') else ''}"
             for e in listed
@@ -1509,9 +1522,13 @@ def output(slot: int | None, unread: bool, last: int, peek: bool = False) -> int
     if peek:
         return 0
     for number in {item[1] for item in picked}:
-        seen = max(i for _, n, i, _ in picked if n == number) + 1
+        shown = [i for _, n, i, _ in picked if n == number]
+        seen = max(shown) + 1
         spool = spool_dir(terminal, number)
-        if seen > read_cursor(spool):
+        # The mark is one number: everything before it counts as read. A command not
+        # shown here that is still unread must stay so, and then the mark stays put:
+        # what was shown comes again with `--unread`, and nothing is lost.
+        if min(shown) <= read_cursor(spool) < seen:
             try:
                 write_cursor(spool, seen)
             except OSError as error:
@@ -1542,17 +1559,21 @@ def send(slot: int | None, text: str) -> int:
 
 
 def tell(
-    slot: int | None, note: str | None = None, only_note: str | None = None
+    slot: int | None,
+    note: str | None = None,
+    only_note: str | None = None,
+    push: bool = False,
 ) -> int:
     """Type a finished command's result and the end of its output to the agent.
 
-    `note` goes along with it; `only_note` is sent by itself.
+    `note` goes along with it; `only_note` is sent by itself. With `push` this one
+    message is typed now, also where the shell leaves its notes for the digest.
     """
     terminal = owner()
     host = current_host()
     # Typed now, or kept for the digest (see delivers_now). Also kept when the agent is
     # not what is in front in its terminal: typed there, the text would reach something else.
-    now = delivers_now(host)
+    now = delivers_now(host) or push
     slot = slot or 1
     where = "the side shell" if slot == 1 else f"side shell {slot}"
     # The person's words go whole; only lines of output are cut to length.
@@ -1610,11 +1631,14 @@ def tell(
                 f"Not typed: {why}. Kept for the agent's next prompt: {what[:80]}",
             )
             return 0
+        print(f"Kept for the agent's next prompt: {what[:80]}")
         print(
-            f"Kept for the agent's next prompt: {what[:80]}\n"
-            f"Nothing is typed into the agent's terminal on {host.name}: it cannot tell a "
-            "half-typed message from an empty box, so `side digest` hands this over at "
-            "the agent's next prompt. A side shell opened with `side --push` types it."
+            faint(
+                f"Nothing is typed into the agent's terminal on {host.name}: it cannot "
+                "tell a half-typed message from an empty box, so `side digest` hands "
+                "this over at the agent's next prompt. `tell -p` types one message now; "
+                "a side shell opened with `side --push` types them all."
+            )
         )
         return 0
     # A Host that holds a message while the agent's input box has an unfinished draft
@@ -1768,6 +1792,7 @@ def run_tool(args: list[str]) -> int:
     said = told.add_mutually_exclusive_group()
     said.add_argument("--note")
     said.add_argument("--only-note")
+    told.add_argument("--push", action="store_true")
     noted = sub.add_parser("note", exit_on_error=False)
     noted.add_argument("--shell", type=parse_slot, default=1)
     kind = noted.add_mutually_exclusive_group(required=True)
@@ -1793,7 +1818,7 @@ def run_tool(args: list[str]) -> int:
         if opts.command == "output":
             return output(opts.shell, opts.unread, opts.last, opts.peek)
         if opts.command == "tell":
-            return tell(opts.shell, opts.note, opts.only_note)
+            return tell(opts.shell, opts.note, opts.only_note, opts.push)
         if opts.command == "note":
             return note(opts.shell, opts.failed)
         if opts.command == "fork":

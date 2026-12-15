@@ -496,6 +496,28 @@ class DigestOnlyTests(unittest.TestCase):
         self.assertIn("Sent to the agent in %1", printed.getvalue())
         self.assertEqual(list(self.spool.glob("*.json")), [])
 
+    def test_tell_with_push_types_that_one_message_in_a_digest_only_shell(self):
+        with (
+            mock.patch.object(cli, "run_detachable", return_value=done()) as sent,
+            contextlib.redirect_stdout(io.StringIO()) as printed,
+        ):
+            cli.tell(1, only_note="hello", push=True)
+            typed = sent.call_count
+            # The next one, without it, waits again.
+            cli.tell(1, only_note="later")
+        self.assertEqual(sent.call_args.args[:2], ("tmux", "send-keys"))
+        self.assertEqual((typed, sent.call_count), (1, 1))
+        self.assertIn("Sent to the agent in %1", printed.getvalue())
+        self.assertIn("later", self.digest())
+
+    def test_tell_push_is_an_option_of_the_command(self):
+        with (
+            mock.patch.object(cli, "tell", return_value=0) as told,
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            cli.run_tool(["tell", "--shell", "1", "--push", "--only-note=-x"])
+        told.assert_called_once_with(1, None, "-x", True)
+
     def test_a_record_of_messages_is_shown_with_the_closing_note_under_push(self):
         (self.spool / "6.0.json").write_text(json.dumps({"text": "kept words"}))
         (self.spool / "5.0.json").write_text(

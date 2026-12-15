@@ -252,11 +252,26 @@ class CommandTests(unittest.TestCase):
         self.assertIn("side shell 2", text)
 
     def test_last_marks_what_it_shows_as_read(self):
-        self.log(1, entry("a", 1, 2), entry("b", 3, 4, since=2.0))
+        self.log(1, entry("a", 1, 2))
         fake = FakeHc({"side-t2": "$ a\n1\n$ b\n2\n"})
+        self.side(fake, "output", "--unread")
+        self.log(1, entry("b", 3, 4, since=2.0))
         text = self.side(fake, "output")[1]
         self.assertIn("$ b\n2", text)
         self.assertNotIn("$ a", text)
+        self.assertIn("No unread", self.side(fake, "output", "--unread")[1])
+
+    def test_last_leaves_an_older_unread_command_unread(self):
+        # `side output --shell N` shows the newest only: the one before it was never
+        # shown, so it is not marked as read with it.
+        self.log(1, entry("a", 1, 2), entry("b", 3, 4, since=2.0))
+        fake = FakeHc({"side-t2": "$ a\n1\n$ b\n2\n"})
+        text = self.side(fake, "output", "--shell", "1")[1]
+        self.assertIn("$ b\n2", text)
+        self.assertNotIn("$ a", text)
+        unread = self.side(fake, "output", "--unread")[1]
+        self.assertIn("$ a\n1", unread)
+        self.assertIn("$ b\n2", unread)
         self.assertIn("No unread", self.side(fake, "output", "--unread")[1])
 
     def test_tell_sends_the_agent_the_result_and_the_output(self):

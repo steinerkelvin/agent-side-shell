@@ -330,6 +330,27 @@ class TmuxSideShellTests(unittest.TestCase):
             self.agent_screen(),
         )
 
+    def test_tell_dash_p_types_one_message_in_a_digest_only_shell(self):
+        self.open()
+        self.type("tell -p hello now", "hello now")
+        said = "Said from the side shell with `tell`: hello now"
+        self.assertTrue(
+            wait_for(lambda: said in self.screen(self.agent, True)),
+            self.agent_screen(),
+        )
+        # Options in any order, and `--` for words that start with a dash.
+        self.type("tell --push -- -n dashed", "dashed")
+        dashed = "Said from the side shell with `tell`: -n dashed"
+        self.assertTrue(
+            wait_for(lambda: dashed in self.screen(self.agent, True)),
+            self.agent_screen(),
+        )
+        # The next one, without it, waits for the digest again.
+        self.type("tell kept words", "Kept for the agent's next prompt")
+        self.settle()
+        self.assertNotIn("kept words", self.screen(self.agent, True))
+        self.assertIn("kept words", self.side(cli.digest, {}))
+
     def test_the_variable_turns_push_on_for_every_shell(self):
         with mock.patch.dict(os.environ, {"SIDE_PUSH": "1"}):
             self.open()

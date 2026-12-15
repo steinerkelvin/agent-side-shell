@@ -84,7 +84,9 @@ make all && tell "built, now check the docs"
 
 On a line of its own, `tell` sends the command before it, and `tell some words` sends just the
 words. `tell -e` writes the message in `$VISUAL` or `$EDITOR` first (default `vi`); quit with text
-to send it, or empty, or with `:cq`, to send nothing.
+to send it, or empty, or with `:cq`, to send nothing. `tell -p` (`--push`) types that one message
+into the agent's terminal now, where the shell would otherwise keep it for your next prompt (tmux
+and kitty). Options come first, and `--` ends them: `tell -p -- -v was the flag`.
 
 The agent can use the same commands. Quiet commands arrive with your next prompt:
 
@@ -162,7 +164,8 @@ its failures, its closing note and `tell` messages are typed into the agent's pa
 happen, as under Herdr but without any draft check. A shell opened with `side new` inside it
 inherits this. `SIDE_PUSH=1` in the environment does the same for every shell. On a shell that is
 already open, `--push` only says it applies when a shell is opened. Use it when you accept that a
-message may land in the middle of something you were typing.
+message may land in the middle of something you were typing. For one message, `tell -p` does the
+same without changing the shell.
 
 `side fork --notify` has no tmux equivalent: it prints a line saying so and goes on without it.
 
